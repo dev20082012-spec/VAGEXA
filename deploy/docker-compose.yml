@@ -1,4 +1,5 @@
 # Optional. This machine may not have Docker. The checked-in local path uses PostgreSQL on port 5433.
+# PostgreSQL is not published. Redis is not part of this file.
 services:
   postgres:
     image: postgres:16
@@ -6,10 +7,64 @@ services:
       POSTGRES_USER: vagexa
       POSTGRES_PASSWORD: vagexa-local-only
       POSTGRES_DB: vagexa
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
       - vagexa_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vagexa -d vagexa"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      VAGEXA_DATA_MODE: synthetic
+      VAGEXA_DATABASE_URL: postgresql+psycopg://vagexa:vagexa-local-only@postgres:5432/vagexa
+      VAGEXA_COOKIE_SECURE: "false"
+      VAGEXA_CORS_ORIGINS: http://127.0.0.1:8000
+      VAGEXA_ENVIRONMENT: local
+      VAGEXA_WORKER_INLINE: "false"
+      VAGEXA_STORAGE_DIR: /data/storage
+      VAGEXA_STATIC_DIR: /app/static
+      VAGEXA_REQUIRE_DEMO: "false"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - vagexa_storage:/data/storage
+    working_dir: /app/backend
+    command:
+      [
+        "sh",
+        "-c",
+        "python -m alembic upgrade head && python -m uvicorn vagexa.api.main:create_app --factory --host 0.0.0.0 --port 8000",
+      ]
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+    environment:
+      VAGEXA_DATA_MODE: synthetic
+      VAGEXA_DATABASE_URL: postgresql+psycopg://vagexa:vagexa-local-only@postgres:5432/vagexa
+      VAGEXA_COOKIE_SECURE: "false"
+      VAGEXA_ENVIRONMENT: local
+      VAGEXA_WORKER_INLINE: "false"
+      VAGEXA_STORAGE_DIR: /data/storage
+    volumes:
+      - vagexa_storage:/data/storage
+    working_dir: /app/backend
+    command: ["python", "-m", "vagexa.worker"]
 
 volumes:
   vagexa_pg:
+  vagexa_storage:

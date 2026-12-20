@@ -35,35 +35,13 @@ export function LoginPage() {
   }
 
   return (
-    <div className="auth-layout">
-      <section className="auth-story">
-        <div className="brand-mark">VAGEXA</div>
-        <h1>Financial crime intelligence for investigators.</h1>
-        <p>
-          VAGEXA traces money across the accounts in a case, examines the domains and addresses
-          connected to it, and shows which links the stored evidence actually supports.
-        </p>
-        <ol>
-          <li>
-            Follow a payment through intermediary accounts, with every hop tied to a statement row.
-          </li>
-          <li>See fan-in and fan-out rule matches with the rows that triggered them.</li>
-          <li>Inspect DNS and hosting observations, kept with their observation times.</li>
-          <li>
-            Read cross-domain links as supported, corroborated, or unresolved, never as proof of
-            ownership.
-          </li>
-        </ol>
-        <p className="small">
-          This deployment holds synthetic demonstration data only. Nothing shown is an official
-          record.
-        </p>
-      </section>
+    <div className="auth-layout page-stage">
       <section className="auth-form">
         <form className="panel" onSubmit={onSubmit}>
+          <div className="brand-mark">VAGEXA</div>
           <h1>Sign in</h1>
           <p className="lede" style={{ marginBottom: 14 }}>
-            Authorised users only. Accounts are issued by an administrator.
+            Authorised users only.
           </p>
           {params.get("expired") ? (
             <p className="notice caution">Your session ended. Sign in again to continue.</p>
@@ -140,6 +118,9 @@ export function Shell({
             Investigations
           </NavLink>
           {canOpen ? <NavLink to="/cases/new">Open an investigation</NavLink> : null}
+          {session.permissions.includes("users.manage") ? (
+            <NavLink to="/admin">Administration</NavLink>
+          ) : null}
         </nav>
         {caseId ? (
           <nav className="rail-section" aria-label="Current investigation">
@@ -169,7 +150,11 @@ export function Shell({
           </button>
         </div>
       </aside>
-      <main>{children}</main>
+      <main>
+        <div key={location.pathname} className="page-stage">
+          {children}
+        </div>
+      </main>
     </div>
   );
 }

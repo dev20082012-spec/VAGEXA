@@ -46,7 +46,7 @@ def _load(client: TestClient, case_id: str) -> None:
             files={"file": (name, payload, "text/csv")},
             data={"subject_account": subject, "subject_ifsc": IFSC},
         )
-        assert response.status_code == 201, response.text
+        assert response.status_code == 202, response.text
         assert response.json()["status"] == "succeeded"
 
 
@@ -83,6 +83,10 @@ def test_horizon_three_matches_ground_truth_and_repeat_does_not_double(client: T
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["status"] == "succeeded"
+    report = client.post(f"/api/v1/cases/{case_id}/reports")
+    assert report.status_code == 200, report.text
+    assert "Evidence" in report.text
+    assert "<script" not in report.text.lower()
     assert body["method_version"] == "fifo.v1"
     assert [(item["layer_to"], item["amount"]) for item in body["flows"]] == [
         (1, "100000.0000"),
@@ -136,6 +140,18 @@ def test_horizon_three_matches_ground_truth_and_repeat_does_not_double(client: T
     assert findings.status_code == 200
     assert any(item["support_transaction_ids"] for item in findings.json()["items"])
     assert all(item["limitations"] for item in findings.json()["items"])
+    listed = client.get(f"/api/v1/cases/{case_id}/indicators")
+    hit = listed.json()["items"][0]
+    assert hit["finding_id"]
+    reviewed = client.post(
+        f"/api/v1/findings/{hit['finding_id']}/review",
+        json={"decision": "dismiss", "note": "Checked against the stored support rows."},
+    )
+    assert reviewed.status_code == 201, reviewed.text
+    again = client.get(f"/api/v1/cases/{case_id}/indicators")
+    stored = next(item for item in again.json()["items"] if item["finding_id"] == hit["finding_id"])
+    assert stored["review"]["decision"] == "dismiss"
+    assert stored["assertion_kind"] == "inferred"
     summary = client.get(f"/api/v1/cases/{case_id}/financial-summary")
     assert summary.status_code == 200
     assert summary.json()["transaction_count"] > 0
@@ -215,6 +231,24 @@ def test_auditor_cannot_run_and_another_case_cannot_read(client: TestClient) -> 
     assert client.get(f"/api/v1/traces/{trace_id}").status_code == 404
 
 
+def test_scenario_trace_finishes_within_ten_seconds(client: TestClient) -> None:
+    import time
+
+    _user(client, "timer", "investigator")
+    case_id = _case(client)
+    _load(client, case_id)
+    seed = _seed(client, case_id)
+    started = time.perf_counter()
+    traced = client.post(
+        f"/api/v1/cases/{case_id}/traces",
+        json={"seed_transaction_ids": [seed], "max_layer": 3},
+    )
+    elapsed = time.perf_counter() - started
+    assert traced.status_code == 200, traced.text
+    assert traced.json()["status"] == "succeeded"
+    assert elapsed < 10
+
+
 def test_conservation_failure_stores_no_flows(client: TestClient, monkeypatch) -> None:
     from vagexa.intelligence.financial.fifo import TraceResult
 
@@ -233,3 +267,58 @@ def test_conservation_failure_stores_no_flows(client: TestClient, monkeypatch) -
     assert response.json()["status"] == "failed"
     assert response.json()["flows"] == []
     assert _flow_count(response.json()["id"]) == 0
+
+
+def test_unconfirmed_complaint_binding_does_not_start_a_trace(client: TestClient) -> None:
+    _user(client, "seed-owner", "investigator")
+    case_id = _case(client)
+    _load(client, case_id)
+    seed = _seed(client, case_id)
+    complaint = client.post(
+        f"/api/v1/cases/{case_id}/complaints",
+        json={
+            "external_reference": "SYN-SEED",
+            "narrative": "Exact amount candidate only.",
+            "amount": "100000.0000",
+            "currency": "INR",
+        },
+    )
+    assert complaint.status_code == 201, complaint.text
+    refused = client.post(
+        f"/api/v1/cases/{case_id}/traces",
+        json={
+            "seed_transaction_ids": [seed],
+            "seed_complaints": [{"transaction_id": seed, "complaint_id": complaint.json()["id"]}],
+            "max_layer": 3,
+        },
+    )
+    assert refused.status_code == 409
+    confirmed = client.post(
+        f"/api/v1/cases/{case_id}/complaint-seeds",
+        json={"complaint_id": complaint.json()["id"], "transaction_id": seed},
+    )
+    assert confirmed.status_code == 201, confirmed.text
+    traced = client.post(
+        f"/api/v1/cases/{case_id}/traces",
+        json={
+            "seed_transaction_ids": [seed],
+            "seed_complaints": [{"transaction_id": seed, "complaint_id": complaint.json()["id"]}],
+            "max_layer": 3,
+        },
+    )
+    assert traced.status_code == 200, traced.text
+    assert traced.json()["flows"][0]["origin_complaint_id"] == complaint.json()["id"]
+    analyst = _user(client, "seed-analyst", "analyst")
+    _user(client, "seed-admin", "administrator")
+    assigned = client.post(
+        f"/api/v1/cases/{case_id}/assignments",
+        json={"user_id": analyst, "case_role": "analyst"},
+    )
+    assert assigned.status_code == 201, assigned.text
+    login = client.post("/api/v1/auth/login", json={"username": "seed-analyst", "password": "correct-horse"})
+    client.headers["X-CSRF-Token"] = login.json()["csrf_token"]
+    denied = client.post(
+        f"/api/v1/cases/{case_id}/complaint-seeds",
+        json={"complaint_id": complaint.json()["id"], "transaction_id": seed},
+    )
+    assert denied.status_code == 403

@@ -3,6 +3,7 @@
 from fastapi.testclient import TestClient
 
 from vagexa.intelligence.correlation.correlate import (
+    CorrComplaint,
     CorrDns,
     CorrDomain,
     CorrHost,
@@ -39,6 +40,30 @@ def test_exact_host_matches_and_a_near_name_does_not() -> None:
     assert [item.pair_key for item in proposals] == ["mentioned_in:t1:d1"]
     assert proposals[0].assertion_kind == "verified"
     assert "not use" in proposals[0].limitation
+
+
+def test_complaint_containment_does_not_create_a_domain() -> None:
+    proposals, truncated = correlate(
+        [],
+        [CorrDomain("d1", "syn-a.test")],
+        [],
+        [],
+        [],
+        complaints=[CorrComplaint("c1", "the payer named syn-a.test in the report")],
+    )
+    assert truncated is False
+    assert [item.pair_key for item in proposals] == ["mentioned_in:complaint:c1:d1"]
+    assert proposals[0].from_kind == "complaint"
+    assert proposals[0].assertion_kind == "verified"
+    near, _truncated = correlate(
+        [],
+        [CorrDomain("d1", "syn-a.test")],
+        [],
+        [],
+        [],
+        complaints=[CorrComplaint("c2", "see syn-aa.test today")],
+    )
+    assert near == []
 
 
 def test_time_overlap_without_a_key_creates_nothing() -> None:
@@ -122,7 +147,7 @@ def test_api_correlation_is_reviewable_and_not_doubled(client: TestClient) -> No
         files={"file": ("narration.csv", STATEMENT.encode(), "text/csv")},
         data={"subject_account": "900000000001", "subject_ifsc": IFSC},
     )
-    assert uploaded.status_code == 201, uploaded.text
+    assert uploaded.status_code == 202, uploaded.text
     for domain in ("syn-a.test", "syn-b.test"):
         observed = client.post(
             f"/api/v1/cases/{case_id}/observations",
@@ -186,3 +211,55 @@ def test_api_correlation_is_reviewable_and_not_doubled(client: TestClient) -> No
     assert outsider
     assert client.get(f"/api/v1/cases/{case_id}/relationships").status_code == 404
     assert admin
+
+
+def test_complaint_narrative_proposes_mentioned_in(client: TestClient) -> None:
+    _user(client, "corr-complaint", "investigator")
+    created = client.post(
+        "/api/v1/cases",
+        json={
+            "reference": "SYN-CORR-CMP",
+            "title": "Complaint correlation",
+            "opened_on": "2026-03-01",
+            "data_classification": "synthetic",
+        },
+    )
+    case_id = created.json()["id"]
+    observed = client.post(
+        f"/api/v1/cases/{case_id}/observations",
+        json={
+            "kind": "dns",
+            "domain": "syn-a.test",
+            "rrtype": "A",
+            "rdata": "203.0.113.50",
+            "observed_at": "2026-03-01T09:00:00Z",
+        },
+    )
+    assert observed.status_code == 201, observed.text
+    complaint = client.post(
+        f"/api/v1/cases/{case_id}/complaints",
+        json={
+            "external_reference": "CMP-HOST",
+            "narrative": "Synthetic complaint text names syn-a.test.",
+            "reported_at": "2026-03-01T10:00:00+00:00",
+        },
+    )
+    assert complaint.status_code == 201, complaint.text
+    ran = client.post(f"/api/v1/cases/{case_id}/correlations")
+    assert ran.status_code == 200, ran.text
+    mentioned = [
+        item
+        for item in ran.json()["items"]
+        if item["rel_type"] == "mentioned_in" and item["from_kind"] == "complaint"
+    ]
+    assert len(mentioned) == 1
+    assert mentioned[0]["assertion_kind"] == "verified"
+    assert mentioned[0]["status"] == "proposed"
+    record = client.get(f"/api/v1/cases/{case_id}/evidence/complaint/{complaint.json()['id']}")
+    assert record.status_code == 200, record.text
+    confirmed = client.post(
+        f"/api/v1/relationships/{mentioned[0]['id']}/confirm",
+        json={"note": "The complaint text contains the host."},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["assertion_kind"] == "verified"

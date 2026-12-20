@@ -4,6 +4,22 @@ import { api } from "../../api/client";
 import { INDICATOR_LABEL, REL_LABEL, formatAmount, formatBooking } from "../../format";
 import { ClassBadge, Empty, ErrorBox, Metric, Panel, Skeleton, useLoad } from "../../ui";
 import { endpoints } from "./TransactionsView";
+import type { TransactionRow } from "../../api/types";
+
+async function loadAccountRows(caseId: string, accountId: string) {
+  const items: TransactionRow[] = [];
+  let offset = 0;
+  for (let page = 0; page < 50; page += 1) {
+    const body = await api.transactions(
+      caseId,
+      `?account_id=${accountId}&limit=100&offset=${offset}`,
+    );
+    items.push(...body.items);
+    if (!body.next_cursor) break;
+    offset = Number(body.next_cursor);
+  }
+  return { items, next_cursor: null };
+}
 
 export function AccountsView({ caseId }: { caseId: string }) {
   const activity = useLoad(
@@ -16,13 +32,20 @@ export function AccountsView({ caseId }: { caseId: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   const rows = activity.data?.items ?? [];
   const current = rows.find((item) => `${item.account_id}-${item.currency}` === selected) ?? null;
+  const accounts = useLoad(
+    () => api.caseAccounts(caseId),
+    [caseId],
+    "Account observations could not be loaded.",
+  );
   const history = useLoad(
     () =>
       current
-        ? api.transactions(caseId, `?account_id=${current.account_id}&limit=100`)
+        ? loadAccountRows(caseId, current.account_id)
         : Promise.resolve({ items: [], next_cursor: null }),
     [caseId, current?.account_id],
   );
+  const holderNotes =
+    accounts.data?.items.find((item) => item.id === current?.account_id)?.observations ?? [];
 
   return (
     <div className="split">
@@ -102,6 +125,28 @@ export function AccountsView({ caseId }: { caseId: string }) {
               <dt>Largest row</dt>
               <dd className="mono">{formatAmount(current.maximum_amount, current.currency)}</dd>
             </dl>
+            <hr className="divider" />
+            <h3>Printed holder names</h3>
+            {holderNotes.filter((item) => item.holder_name_raw || item.bank_name_raw).length ===
+            0 ? (
+              <p className="muted small">
+                No holder name is stored on this instrument for this case.
+              </p>
+            ) : (
+              <ul className="list-plain small">
+                {holderNotes
+                  .filter((item) => item.holder_name_raw || item.bank_name_raw)
+                  .map((item) => (
+                    <li key={item.id}>
+                      {item.holder_name_raw ?? "no holder name"} ·{" "}
+                      {item.bank_name_raw ?? "no bank name"}
+                    </li>
+                  ))}
+              </ul>
+            )}
+            <p className="muted small">
+              Two printed names stay stored. The application does not choose a current name.
+            </p>
             <hr className="divider" />
             <h3>Timeline</h3>
             {history.loading ? <Skeleton /> : null}

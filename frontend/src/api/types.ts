@@ -6,7 +6,16 @@ export type CaseRecord = {
   data_classification: "synthetic" | "official";
   opened_on: string;
   synthetic_batch_id?: string | null;
+  case_role?: "lead" | "investigator" | "analyst" | "auditor" | null;
   counts?: { statements: number; transactions: number; proposed_relationships: number };
+};
+
+export type AnnotationRow = {
+  id: string;
+  target_kind: string;
+  target_id: string;
+  body: string;
+  created_at: string;
 };
 
 export type ProblemBody = {
@@ -18,8 +27,24 @@ export type ProblemBody = {
   errors?: { field: string; reason: string }[];
 };
 
+export type StatementRow = {
+  id: string;
+  account_id: string;
+  account_masked: string | null;
+  parser_name: string;
+  parser_version: string;
+  currency: string;
+  current: boolean;
+  supersedes_statement_id: string | null;
+  source_file_id: string;
+  original_filename: string | null;
+  sha256: string | null;
+  data_classification: string;
+};
+
 export type IngestionJob = {
   id: string;
+  kind?: string;
   status: string;
   error_code: string | null;
   summary: {
@@ -59,6 +84,9 @@ export type TransactionRow = {
   rail: string;
   counterparty_masked: string | null;
   counterparty_resolution: string;
+  extracted_vpa?: string | null;
+  extracted_utr?: string | null;
+  extractor_version?: string | null;
   reference_raw: string | null;
   source_transaction_id: string | null;
   data_classification: string;
@@ -79,6 +107,9 @@ export type InvestigationSummary = {
     transactions: number;
     dns_observations: number;
     hosting_observations: number;
+    registration_observations: number;
+    certificate_observations: number;
+    asn_observations: number;
     gateway_records: number;
     findings: number;
     relationships: number;
@@ -196,6 +227,8 @@ export type IndicatorHit = {
   limitations: string;
   window_start?: string;
   window_end?: string;
+  finding_id?: string | null;
+  review?: { decision: string; note: string } | null;
 };
 
 export type FindingRow = {
@@ -209,6 +242,41 @@ export type FindingRow = {
   method_version: string;
   evidence_ids: string[];
   support_transaction_ids: string[];
+  review?: { decision: string; note: string; created_at: string } | null;
+};
+
+export type ComplaintRow = {
+  id: string;
+  external_reference: string;
+  reported_at: string | null;
+  narrative: string;
+  amount?: string | null;
+  currency?: string | null;
+  data_classification: string;
+};
+
+export type CopilotStatement = {
+  text: string;
+  assertion_kind: string;
+  evidence_ids: string[];
+  limitations: string;
+};
+
+export type CopilotAnswer = {
+  id: string;
+  mode_used: string;
+  model_id: string | null;
+  tools: string[];
+  statements: CopilotStatement[];
+  note: string;
+};
+
+export type UserRow = {
+  id: string;
+  username: string;
+  display_name: string;
+  status: string;
+  roles: string[];
 };
 
 export type ActivityRow = {
@@ -325,6 +393,7 @@ export type RelationshipRow = {
   status: "proposed" | "confirmed" | "rejected";
   limitation: string;
   explanation: string;
+  temporal_limitation?: string | null;
   temporal_context: {
     object_kind: string;
     object_id: string;
@@ -341,7 +410,49 @@ export type ObservationList = {
   data_classification: string;
   limitation: string;
   registration_reason: string;
+  registration_limitation: string;
   certificate_reason: string;
+  certificate_limitation: string;
+  asn_reason: string;
+  asn_limitation: string;
+  registration: {
+    id: string;
+    domain: string;
+    source_record_id: string;
+    registrant_label: string;
+    registrar_label: string;
+    nameservers: string;
+    registered_on: string;
+    observed_at: string;
+    source_note: string;
+    data_classification: string;
+    limitation: string;
+  }[];
+  certificates: {
+    id: string;
+    domain: string;
+    source_record_id: string;
+    fingerprint: string;
+    issuer_label: string;
+    subject_label: string;
+    not_before: string;
+    not_after: string;
+    observed_at: string;
+    source_note: string;
+    data_classification: string;
+    limitation: string;
+  }[];
+  asn: {
+    id: string;
+    ip: string;
+    asn: number;
+    name: string;
+    source_record_id: string;
+    observed_at: string;
+    source_note: string;
+    data_classification: string;
+    limitation: string;
+  }[];
   dns: {
     id: string;
     domain: string;

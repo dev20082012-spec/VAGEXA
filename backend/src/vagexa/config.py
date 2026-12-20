@@ -23,13 +23,21 @@ class Settings(BaseSettings):
     require_demo: bool = False
     upload_max_bytes: int = 25_000_000
     passive_intel: bool = False
+    worker_inline: bool = True
 
     @field_validator("database_url")
     @classmethod
     def database_url_present(cls, value: str) -> str:
-        if not value.strip():
+        cleaned = value.strip()
+        if not cleaned:
             raise ValueError("VAGEXA_DATABASE_URL is required")
-        return value
+        if cleaned.startswith("postgres://"):
+            cleaned = "postgresql+psycopg://" + cleaned[len("postgres://") :]
+        elif cleaned.startswith("postgresql://"):
+            cleaned = "postgresql+psycopg://" + cleaned[len("postgresql://") :]
+        if "supabase.co" in cleaned and "sslmode=" not in cleaned:
+            cleaned += ("&" if "?" in cleaned else "?") + "sslmode=require"
+        return cleaned
 
     @model_validator(mode="after")
     def insecure_cookie_only_for_synthetic(self) -> "Settings":

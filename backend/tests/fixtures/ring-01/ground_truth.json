@@ -1,0 +1,19 @@
+{
+  "data_classification": "synthetic",
+  "note": "Ground truth for tests. Not a finding and not discovered intelligence.",
+  "ifsc": "SYNB0000001",
+  "shared_layer1_tail": "0011",
+  "complaint_c_layer1_tail": "0041",
+  "merge_tail": "0061",
+  "no_onward_tail": "0053",
+  "noise_tail": "0071",
+  "domain": "syn-ring.test",
+  "address": "203.0.113.50",
+  "horizon": 3,
+  "complaint_a_amount": "40000.0000",
+  "complaint_b_amount": "60000.0000",
+  "complaint_c_amount": "25000.0000",
+  "generator_seed": 20261122,
+  "generator_version": "ring01.v1",
+  "overlap_domain": "syn-ring-b.test"
+}

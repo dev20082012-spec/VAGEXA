@@ -256,7 +256,7 @@ def test_api_graph_matches_the_chain_and_hides_the_other_case(client: TestClient
             files={"file": (name, payload, "text/csv")},
             data={"subject_account": subject, "subject_ifsc": IFSC},
         )
-        assert response.status_code == 201, response.text
+        assert response.status_code == 202, response.text
     seed = client.get(
         f"/api/v1/cases/{case_id}/transactions", params={"source_transaction_id": "S1-V"}
     ).json()["items"][0]["id"]
@@ -301,7 +301,7 @@ def test_api_graph_matches_the_chain_and_hides_the_other_case(client: TestClient
             files={"file": (one[1], one[2], "text/csv")},
             data={"subject_account": one[0], "subject_ifsc": IFSC},
         ).status_code
-        == 201
+        == 202
     )
     signals = client.get(f"/api/v1/cases/{case_id}/cross-case-signals")
     assert signals.status_code == 200, signals.text

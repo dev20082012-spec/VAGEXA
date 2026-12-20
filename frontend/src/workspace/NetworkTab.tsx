@@ -6,10 +6,11 @@ import type { GraphEdge, GraphNode, GraphPayload } from "../api/types";
 import { KIND_LABEL, REL_LABEL, formatAmount, shortId } from "../format";
 import { supportedGatewayEdge } from "../selection";
 import { AssertionBadge, ClassBadge, Empty, ErrorBox, Panel, Skeleton, useLoad } from "../ui";
+import { NETWORK_LEGEND } from "../legend";
 import { RecordPanel } from "./RecordPanel";
 import { useWorkspace } from "./context";
 
-const NODE_KINDS = ["account", "domain", "ip", "provider", "cash_exit"];
+const NODE_KINDS = ["account", "domain", "ip", "provider", "cash_exit", "complaint"];
 
 const STYLE: cytoscape.StylesheetJson = [
   {
@@ -152,6 +153,33 @@ function edgeLabel(edge: GraphEdge): string {
   return "";
 }
 
+function layoutOptions(name: string): cytoscape.LayoutOptions {
+  if (name === "breadthfirst") {
+    return {
+      name: "breadthfirst",
+      directed: true,
+      padding: 30,
+      spacingFactor: 1.15,
+      animate: false,
+      fit: true,
+    };
+  }
+  if (name === "concentric") {
+    return { name: "concentric", padding: 30, animate: false, fit: true };
+  }
+  if (name === "circle") {
+    return { name: "circle", padding: 30, animate: false, fit: true };
+  }
+  return {
+    name: "cose",
+    animate: false,
+    fit: true,
+    padding: 30,
+    nodeRepulsion: () => 9000,
+    idealEdgeLength: () => 80,
+  };
+}
+
 export default function NetworkTab() {
   const { caseId } = useWorkspace();
   const [params] = useSearchParams();
@@ -167,6 +195,7 @@ export default function NetworkTab() {
   const [isolate, setIsolate] = useState(false);
   const [hiddenKinds, setHiddenKinds] = useState<Set<string>>(new Set());
   const [hiddenNodes, setHiddenNodes] = useState<Set<string>>(new Set());
+  const [layout, setLayout] = useState("cose");
   const [selection, setSelection] = useState<{ type: "node" | "edge"; id: string } | null>(null);
   const [openRecord, setOpenRecord] = useState<{ kind: string; id: string } | null>(null);
 
@@ -221,14 +250,7 @@ export default function NetworkTab() {
           })),
       ],
       style: STYLE,
-      layout: {
-        name: "cose",
-        animate: false,
-        fit: true,
-        padding: 30,
-        nodeRepulsion: () => 9000,
-        idealEdgeLength: () => 80,
-      },
+      layout: layoutOptions(layout),
       wheelSensitivity: 0.2,
       minZoom: 0.2,
       maxZoom: 3,
@@ -246,7 +268,7 @@ export default function NetworkTab() {
       cy.destroy();
       cyRef.current = null;
     };
-  }, [data, nodesById]);
+  }, [data, nodesById, layout]);
 
   useEffect(() => {
     if (!data || params.get("select") !== "bridge" || selection) return;
@@ -393,6 +415,15 @@ export default function NetworkTab() {
             </select>
           </label>
           <label className="field">
+            Layout
+            <select value={layout} onChange={(event) => setLayout(event.target.value)}>
+              <option value="cose">Force</option>
+              <option value="breadthfirst">Layers</option>
+              <option value="concentric">Rings</option>
+              <option value="circle">Circle</option>
+            </select>
+          </label>
+          <label className="field">
             Find entity
             <input
               value={search}
@@ -436,7 +467,7 @@ export default function NetworkTab() {
         <div className="legend" aria-label="Legend">
           <span>
             <i style={{ borderTopColor: "#8696ab" }} />
-            Statement transfer (verified)
+            {NETWORK_LEGEND}
           </span>
           <span>
             <i style={{ borderTopColor: "#0b6e82", borderTopWidth: 4 }} />
@@ -520,6 +551,18 @@ export default function NetworkTab() {
                 disabled={!selection}
               >
                 {isolate ? "Show everything" : "Isolate selection"}
+              </button>
+              <button
+                className="quiet"
+                type="button"
+                disabled={
+                  selection?.type !== "node" || nodesById.get(selection.id)?.kind !== "account"
+                }
+                onClick={() => {
+                  if (selection?.type === "node") setFocus(selection.id);
+                }}
+              >
+                Centre on selection
               </button>
               {focus ? (
                 <button className="quiet" type="button" onClick={() => setFocus("")}>

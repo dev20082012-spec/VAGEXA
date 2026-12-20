@@ -28,6 +28,10 @@ from vagexa.adapters.persistence.models import (
 )
 from vagexa.api.errors import Problem
 from vagexa.application.auth_service import Principal
+from vagexa.application.case_guard import require_open
+from vagexa.application.complaint_service import confirmed_complaint_for
+from vagexa.application.evidence_service import current_evidence
+from vagexa.application.review_service import latest_reviews
 from vagexa.domain.authorization import case_role_allows
 from vagexa.intelligence.financial.activity import summarise
 from vagexa.intelligence.financial.fifo import METHOD_VERSION as FIFO_VERSION
@@ -60,6 +64,7 @@ def _require_analysis(
         if case is None or assignment is None:
             raise Problem(404, "not-found", "Not available", "This case is not available.")
         raise Problem(403, "forbidden", "Not allowed", "You cannot run analysis on this case.")
+    require_open(case)
     return case
 
 
@@ -150,13 +155,7 @@ def _tail(account: Account | None) -> str:
 
 
 def _evidence(db: Session, case_id: uuid.UUID, tx: Transaction) -> EvidenceRecord:
-    found = db.scalar(
-        select(EvidenceRecord).where(
-            EvidenceRecord.case_id == case_id,
-            EvidenceRecord.kind == "transaction",
-            EvidenceRecord.object_id == tx.id,
-        )
-    )
+    found = current_evidence(db, case_id, "transaction", tx.id)
     if found is not None:
         return found
     digest = hashlib.sha256(
@@ -272,6 +271,7 @@ def run_trace(
     currency: str,
     request_id: str | None,
     fault_extra_outflow: Decimal | None = None,
+    seed_complaints: dict[uuid.UUID, uuid.UUID] | None = None,
 ) -> dict[str, object]:
     case = _require_analysis(db, principal, case_id, request_id, "trace.run")
     if not seed_transaction_ids:
@@ -279,6 +279,7 @@ def run_trace(
     rows, subjects = _load(db, case_id)
     by_id = {row.id: row for row in rows}
     seeds: list[Seed] = []
+    bindings = seed_complaints or {}
     for seed_id in seed_transaction_ids:
         row = by_id.get(str(seed_id))
         if row is None:
@@ -287,7 +288,17 @@ def run_trace(
             raise Problem(
                 422, "invalid", "Currency mismatch", "The seed currency does not match the trace currency."
             )
-        seeds.append(Seed(str(seed_id)))
+        complaint_id = bindings.get(seed_id)
+        if complaint_id is not None:
+            confirmed = confirmed_complaint_for(db, case.id, seed_id, complaint_id)
+            if confirmed is None:
+                raise Problem(
+                    409,
+                    "conflict",
+                    "Seed not confirmed",
+                    "Confirm the complaint seed before binding a trace to that complaint.",
+                )
+        seeds.append(Seed(str(seed_id), str(complaint_id) if complaint_id else None))
     parameters: dict[str, object] = {
         "currency": currency,
         "max_layer": max_layer,
@@ -318,7 +329,13 @@ def run_trace(
     db.add(run)
     db.flush()
     for seed in seeds:
-        db.add(TraceSeed(analytical_run_id=run.id, transaction_id=uuid.UUID(seed.transaction_id)))
+        db.add(
+            TraceSeed(
+                analytical_run_id=run.id,
+                transaction_id=uuid.UUID(seed.transaction_id),
+                complaint_id=uuid.UUID(seed.complaint_id) if seed.complaint_id else None,
+            )
+        )
     tx_ids = [item.source_transaction_id for item in result.flows]
     transactions = _transactions(db, tx_ids)
     if result.status == "succeeded":
@@ -337,7 +354,7 @@ def run_trace(
                     assertion_kind=item.assertion_kind,
                     method_name=item.method_name,
                     method_version=FIFO_VERSION,
-                    origin_complaint_id=None,
+                    origin_complaint_id=uuid.UUID(item.complaint_id) if item.complaint_id else None,
                 )
             )
         for residual in result.residuals:
@@ -345,6 +362,7 @@ def run_trace(
                 TraceResidual(
                     analytical_run_id=run.id,
                     account_id=uuid.UUID(residual.account_id),
+                    complaint_id=uuid.UUID(residual.complaint_id) if residual.complaint_id else None,
                     amount=residual.amount,
                     currency=residual.currency,
                     reason=residual.reason,
@@ -426,6 +444,7 @@ def trace_body(db: Session, run: AnalyticalRun, job_id: uuid.UUID | None = None)
                 "method_version": item.method_version,
                 "exit_kind": item.exit_kind,
                 "source_transaction_id": str(item.source_transaction_id),
+                "origin_complaint_id": str(item.origin_complaint_id) if item.origin_complaint_id else None,
                 "booking_date": right.booking_date.isoformat() if right else None,
                 "booking_time": right.booking_time.isoformat() if right and right.booking_time else None,
                 "hours_after_previous": _gap(left, right),
@@ -466,6 +485,7 @@ def trace_body(db: Session, run: AnalyticalRun, job_id: uuid.UUID | None = None)
                 "amount": f"{Decimal(str(item.amount)):.4f}",
                 "currency": str(item.currency).strip(),
                 "reason": item.reason,
+                "complaint_id": str(item.complaint_id) if item.complaint_id else None,
             }
             for item in residuals
         ],
@@ -616,20 +636,38 @@ def run_indicators(
 def _indicator_items(db: Session, run: AnalyticalRun) -> list[dict[str, object]]:
     rows = list(db.scalars(select(AccountIndicator).where(AccountIndicator.analytical_run_id == run.id)))
     accounts = _accounts(db, {str(row.account_id) for row in rows})
-    return [
-        {
-            "code": row.code,
-            "account_masked": _mask(accounts.get(str(row.account_id))),
-            "account_id": str(row.account_id),
-            "assertion_kind": row.assertion_kind,
-            "method_version": row.method_version,
-            "support_transaction_ids": [str(item) for item in row.support_transaction_ids],
-            "limitations": row.limitations,
-            "window_start": row.window_start.isoformat(),
-            "window_end": row.window_end.isoformat(),
-        }
-        for row in rows
-    ]
+    findings = list(
+        db.scalars(
+            select(Finding).where(Finding.analytical_run_id == run.id, Finding.finding_kind == "indicator")
+        )
+    )
+    reviews = latest_reviews(db, run.case_id)
+    finding_by_support: dict[frozenset[str], Finding] = {}
+    for finding in findings:
+        body = _finding_body(db, finding)
+        raw_support = body["support_transaction_ids"]
+        support_ids = [str(item) for item in raw_support] if isinstance(raw_support, list) else []
+        finding_by_support[frozenset(support_ids)] = finding
+    items: list[dict[str, object]] = []
+    for row in rows:
+        support = [str(item) for item in row.support_transaction_ids]
+        matched: Finding | None = finding_by_support.get(frozenset(support))
+        items.append(
+            {
+                "code": row.code,
+                "account_masked": _mask(accounts.get(str(row.account_id))),
+                "account_id": str(row.account_id),
+                "assertion_kind": row.assertion_kind,
+                "method_version": row.method_version,
+                "support_transaction_ids": support,
+                "limitations": row.limitations,
+                "window_start": row.window_start.isoformat(),
+                "window_end": row.window_end.isoformat(),
+                "finding_id": str(matched.id) if matched else None,
+                "review": reviews.get(str(matched.id)) if matched else None,
+            }
+        )
+    return items
 
 
 def list_indicators(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[str, object]:
@@ -823,14 +861,42 @@ def get_walk(db: Session, principal: Principal, walk_id: uuid.UUID) -> dict[str,
     return walk_body(db, run)
 
 
-def list_findings(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[str, object]:
+def list_findings(
+    db: Session,
+    principal: Principal,
+    case_id: uuid.UUID,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict[str, object]:
     _require_read(db, principal, case_id)
+    limit = min(max(limit, 1), 200)
+    offset = 0
+    if cursor:
+        try:
+            offset = int(cursor)
+        except ValueError as exc:
+            raise Problem(422, "invalid", "Invalid cursor", "The findings cursor is not valid.") from exc
+        if offset < 0:
+            raise Problem(422, "invalid", "Invalid cursor", "The findings cursor is not valid.")
     rows = list(
         db.scalars(
-            select(Finding).where(Finding.case_id == case_id).order_by(Finding.created_at.desc()).limit(100)
+            select(Finding)
+            .where(Finding.case_id == case_id)
+            .order_by(Finding.created_at.desc(), Finding.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
         )
     )
-    return {"items": [_finding_body(db, row) for row in rows]}
+    extra = len(rows) > limit
+    rows = rows[:limit]
+    reviews = latest_reviews(db, case_id)
+    items = []
+    for row in rows:
+        body = _finding_body(db, row)
+        body["review"] = reviews.get(str(row.id))
+        items.append(body)
+    return {"items": items, "next_cursor": str(offset + limit) if extra else None}
 
 
 def get_finding(db: Session, principal: Principal, finding_id: uuid.UUID) -> dict[str, object]:

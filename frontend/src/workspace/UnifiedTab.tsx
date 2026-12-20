@@ -46,10 +46,10 @@ function entity(row: RelationshipRow, side: "from" | "to") {
 }
 
 export function UnifiedTab() {
-  const { caseId, reloadSummary } = useWorkspace();
+  const { caseId, reloadSummary, canAnalyse } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const relationships = useLoad(
-    () => api.relationships(caseId),
+    () => api.relationships(caseId, "?limit=200"),
     [caseId],
     "Relationships could not be loaded.",
   );
@@ -57,7 +57,13 @@ export function UnifiedTab() {
   const [running, setRunning] = useState(false);
   const [runMessage, setRunMessage] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
-  const items = useMemo(() => relationships.data?.items ?? [], [relationships.data]);
+  const [moreRels, setMoreRels] = useState<RelationshipRow[]>([]);
+  const [relCursor, setRelCursor] = useState<string | null>(null);
+  const items = useMemo(
+    () => [...(relationships.data?.items ?? []), ...moreRels],
+    [relationships.data, moreRels],
+  );
+  const nextRels = relCursor ?? relationships.data?.next_cursor ?? null;
   const selectedId = params.get("rel");
 
   useEffect(() => {
@@ -124,11 +130,13 @@ export function UnifiedTab() {
       <div className="split">
         <Panel
           title="Correlation explorer"
-          subtitle="correlate.v2 proposes a link only when a stored key matches. Time alone creates nothing."
+          subtitle="correlate.v4 proposes a link only when a stored key matches. Time alone creates nothing."
           actions={
-            <button className="quiet" type="button" onClick={() => void run()} disabled={running}>
-              {running ? "Running…" : "Re-run correlation"}
-            </button>
+            canAnalyse ? (
+              <button className="quiet" type="button" onClick={() => void run()} disabled={running}>
+                {running ? "Running…" : "Re-run correlation"}
+              </button>
+            ) : null
           }
         >
           {runMessage ? <p className="notice">{runMessage}</p> : null}
@@ -171,7 +179,10 @@ export function UnifiedTab() {
                       onClick={() => select(item.id)}
                       tabIndex={0}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter") select(item.id);
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          select(item.id);
+                        }
                       }}
                     >
                       <td>{REL_LABEL[item.rel_type] ?? item.rel_type}</td>
@@ -188,6 +199,20 @@ export function UnifiedTab() {
                 </tbody>
               </table>
             </div>
+          ) : null}
+          {nextRels ? (
+            <button
+              className="quiet"
+              type="button"
+              onClick={() => {
+                void api.relationships(caseId, `?limit=200&cursor=${nextRels}`).then((body) => {
+                  setMoreRels((rows) => [...rows, ...body.items]);
+                  setRelCursor(body.next_cursor);
+                });
+              }}
+            >
+              Load more relationships
+            </button>
           ) : null}
         </Panel>
         <div className="sticky">
@@ -212,6 +237,7 @@ export function UnifiedTab() {
 }
 
 function RelationshipDetail({ row, onDecided }: { row: RelationshipRow; onDecided: () => void }) {
+  const { canMutate } = useWorkspace();
   const evidence = useLoad(
     () => api.relationshipEvidence(row.id),
     [row.id],
@@ -261,6 +287,9 @@ function RelationshipDetail({ row, onDecided }: { row: RelationshipRow; onDecide
         <dt>Time context</dt>
         <dd>
           {row.temporal_context.length === 0 ? "None stored." : null}
+          {row.temporal_limitation ? (
+            <p className="muted small">{row.temporal_limitation}</p>
+          ) : null}
           {row.temporal_context.map((item) => (
             <div key={`${item.object_kind}-${item.object_id}`}>
               {KIND_LABEL[item.object_kind] ?? item.object_kind}:{" "}
@@ -328,7 +357,7 @@ function RelationshipDetail({ row, onDecided }: { row: RelationshipRow; onDecide
           <span className="muted">{formatDateTime(item.created_at)}</span>
         </p>
       ))}
-      {row.status === "proposed" ? (
+      {row.status === "proposed" && canMutate ? (
         <>
           <label className="field">
             Reasoning
@@ -359,6 +388,8 @@ function RelationshipDetail({ row, onDecided }: { row: RelationshipRow; onDecide
             Accepting does not change the assertion kind or any source record.
           </p>
         </>
+      ) : row.status === "proposed" ? (
+        <p className="muted small">This role cannot confirm or reject a relationship.</p>
       ) : (
         <p className="muted small">This decision is stored. The source records were not changed.</p>
       )}

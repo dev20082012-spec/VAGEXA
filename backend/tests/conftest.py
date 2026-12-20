@@ -1,7 +1,12 @@
 import os
 
 os.environ["VAGEXA_DATA_MODE"] = "synthetic"
-os.environ["VAGEXA_DATABASE_URL"] = "postgresql+psycopg://vagexa@127.0.0.1:5433/vagexa_test"
+_TEST_URL = os.environ.get(
+    "VAGEXA_TEST_DATABASE_URL", "postgresql+psycopg://vagexa@127.0.0.1:5433/vagexa_test"
+)
+if not _TEST_URL.rstrip("/").endswith("vagexa_test"):
+    raise RuntimeError("Tests refuse a database URL that is not vagexa_test.")
+os.environ["VAGEXA_DATABASE_URL"] = _TEST_URL
 os.environ["VAGEXA_COOKIE_SECURE"] = "false"
 os.environ["VAGEXA_LOG_LEVEL"] = "warning"
 
@@ -31,8 +36,11 @@ def clean_rows() -> Iterator[None]:
         connection.execute(
             text(
                 """
-                TRUNCATE relationship_reviews, relationship_support, relationships, gateway_records,
-                         dns_observations, hosting_observations, domain_names, ip_addresses,
+                TRUNCATE annotations, finding_reviews, copilot_queries, complaint_seeds, complaints,
+                         relationship_reviews, relationship_support, relationships, gateway_records,
+                         asn_observations, certificate_observations, registration_observations,
+                         autonomous_systems, dns_observations, hosting_observations,
+                         domain_names, ip_addresses,
                          finding_support, findings, evidence_records, account_indicators,
                          trace_residuals, trace_flows, trace_seeds, analytical_runs,
                          ingestion_issues, account_observations, transactions, statements,

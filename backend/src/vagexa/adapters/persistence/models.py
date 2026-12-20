@@ -174,6 +174,9 @@ class SourceFile(Base):
     uploaded_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
     provenance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("provenance_records.id"))
+    subject_account: Mapped[str | None] = mapped_column(Text, nullable=True)
+    subject_ifsc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    subject_vpa: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Statement(Base):
@@ -204,8 +207,12 @@ class Transaction(Base):
     direction: Mapped[str] = mapped_column(Text)
     amount: Mapped[object] = mapped_column(Numeric(20, 4))
     currency: Mapped[str] = mapped_column(Text)
+    balance_after: Mapped[object | None] = mapped_column(Numeric(20, 4), nullable=True)
     rail: Mapped[str] = mapped_column(Text)
     narration_raw: Mapped[str] = mapped_column(Text)
+    extracted_vpa: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extracted_utr: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extractor_version: Mapped[str | None] = mapped_column(Text, nullable=True)
     counterparty_account_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=True
     )
@@ -226,6 +233,8 @@ class AccountObservation(Base):
     case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
     statement_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     account_number_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    holder_name_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bank_name_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     data_classification: Mapped[str] = mapped_column(Text)
     provenance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("provenance_records.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
@@ -339,6 +348,7 @@ class EvidenceRecord(Base):
     object_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     content_hash: Mapped[str] = mapped_column(Text)
     supersedes_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    correction_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
 
@@ -402,6 +412,69 @@ class HostingObservation(Base):
     provider_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_note: Mapped[str] = mapped_column(Text)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    data_classification: Mapped[str] = mapped_column(Text)
+    provenance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("provenance_records.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class AutonomousSystem(Base):
+    __tablename__ = "autonomous_systems"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    asn: Mapped[int] = mapped_column(unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class RegistrationObservation(Base):
+    __tablename__ = "registration_observations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    domain_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("domain_names.id"))
+    source_record_id: Mapped[str] = mapped_column(Text)
+    registrant_label: Mapped[str] = mapped_column(Text)
+    registrar_label: Mapped[str] = mapped_column(Text)
+    nameservers: Mapped[str] = mapped_column(Text)
+    registered_on: Mapped[date] = mapped_column(Date)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_note: Mapped[str] = mapped_column(Text)
+    data_classification: Mapped[str] = mapped_column(Text)
+    provenance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("provenance_records.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class CertificateObservation(Base):
+    __tablename__ = "certificate_observations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    domain_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("domain_names.id"))
+    source_record_id: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(Text)
+    issuer_label: Mapped[str] = mapped_column(Text)
+    subject_label: Mapped[str] = mapped_column(Text)
+    not_before: Mapped[date] = mapped_column(Date)
+    not_after: Mapped[date] = mapped_column(Date)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_note: Mapped[str] = mapped_column(Text)
+    data_classification: Mapped[str] = mapped_column(Text)
+    provenance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("provenance_records.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class AsnObservation(Base):
+    __tablename__ = "asn_observations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    ip_address_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ip_addresses.id"))
+    autonomous_system_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("autonomous_systems.id")
+    )
+    source_record_id: Mapped[str] = mapped_column(Text)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_note: Mapped[str] = mapped_column(Text)
     data_classification: Mapped[str] = mapped_column(Text)
     provenance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("provenance_records.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
@@ -488,3 +561,68 @@ class FindingSupport(Base):
     evidence_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("evidence_records.id"), primary_key=True
     )
+
+
+class Complaint(Base):
+    __tablename__ = "complaints"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    external_reference: Mapped[str] = mapped_column(Text)
+    reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    narrative: Mapped[str] = mapped_column(Text)
+    amount: Mapped[object | None] = mapped_column(Numeric(20, 4), nullable=True)
+    currency: Mapped[str | None] = mapped_column(Text, nullable=True)
+    data_classification: Mapped[str] = mapped_column(Text)
+    provenance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("provenance_records.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class ComplaintSeed(Base):
+    __tablename__ = "complaint_seeds"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    complaint_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("complaints.id"))
+    transaction_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("transactions.id"))
+    confirmed_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class CopilotQuery(Base):
+    __tablename__ = "copilot_queries"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    actor_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    mode: Mapped[str] = mapped_column(Text)
+    question_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tool_trace: Mapped[dict[str, object]] = mapped_column(JSONB)
+    evidence_bundle_hash: Mapped[str] = mapped_column(Text)
+    response: Mapped[dict[str, object]] = mapped_column(JSONB)
+    model_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class FindingReview(Base):
+    __tablename__ = "finding_reviews"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    finding_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("findings.id"))
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    decision: Mapped[str] = mapped_column(Text)
+    note: Mapped[str] = mapped_column(Text)
+    decided_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class Annotation(Base):
+    __tablename__ = "annotations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"))
+    target_kind: Mapped[str] = mapped_column(Text)
+    target_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    body: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))

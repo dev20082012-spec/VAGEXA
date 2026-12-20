@@ -1,6 +1,8 @@
-"""correlate.v2. A shared key, an exact host in stored text, or a gateway record. Time alone creates nothing.
+"""correlate.v4. A shared key, an exact host in stored text, or a gateway record. Time alone creates nothing.
 
-v2 adds the gateway rule. Rows written by v1 keep their stored version.
+v2 adds the gateway rule. v3 adds nameserver and certificate overlap.
+v4 adds containment of a stored host or address in a complaint narrative.
+Rows written by an earlier version keep their stored version.
 """
 
 import re
@@ -13,7 +15,7 @@ from vagexa.intelligence.digital.normalise import (
     normalise_ip,
 )
 
-METHOD_VERSION = "correlate.v2"
+METHOD_VERSION = "correlate.v4"
 MAX_PROPOSALS = 500
 GATEWAY = (
     "A payment-gateway record names this account as the settlement account for this merchant domain, "
@@ -22,6 +24,10 @@ GATEWAY = (
 )
 CONTAINMENT = (
     "The stored narration contains this exact host or address. "
+    "Containment is not use, ownership, or a finding of guilt."
+)
+CONTAINMENT_COMPLAINT = (
+    "The stored complaint narrative contains this exact host or address. "
     "Containment is not use, ownership, or a finding of guilt."
 )
 SAME_REFERENCE = (
@@ -84,6 +90,26 @@ class CorrHost:
 
 
 @dataclass(frozen=True)
+class CorrRegistration:
+    id: str
+    domain_id: str
+    nameservers: str
+
+
+@dataclass(frozen=True)
+class CorrCertificate:
+    id: str
+    domain_id: str
+    fingerprint: str
+
+
+@dataclass(frozen=True)
+class CorrComplaint:
+    id: str
+    narrative: str
+
+
+@dataclass(frozen=True)
 class Proposal:
     pair_key: str
     rel_type: str
@@ -124,6 +150,9 @@ def correlate(
     dns: list[CorrDns],
     hosting: list[CorrHost],
     gateway: list[CorrGateway] | None = None,
+    registrations: list[CorrRegistration] | None = None,
+    certificates: list[CorrCertificate] | None = None,
+    complaints: list[CorrComplaint] | None = None,
 ) -> tuple[list[Proposal], bool]:
     proposals: list[Proposal] = []
     seen: set[str] = set()
@@ -176,6 +205,44 @@ def correlate(
                     limitation=CONTAINMENT,
                     support=(("transaction", tx.id),),
                     explanation=CONTAINMENT,
+                )
+            )
+
+    for complaint in complaints or []:
+        for name in hosts_in_text(complaint.narrative):
+            domain = by_name.get(name)
+            if domain is None:
+                continue
+            add(
+                Proposal(
+                    pair_key=f"mentioned_in:complaint:{complaint.id}:{domain.id}",
+                    rel_type="mentioned_in",
+                    from_kind="complaint",
+                    from_id=complaint.id,
+                    to_kind="domain",
+                    to_id=domain.id,
+                    assertion_kind="verified",
+                    limitation=CONTAINMENT_COMPLAINT,
+                    support=(("complaint", complaint.id),),
+                    explanation=CONTAINMENT_COMPLAINT,
+                )
+            )
+        for address in addresses_in_text(complaint.narrative):
+            ip = by_address.get(address)
+            if ip is None:
+                continue
+            add(
+                Proposal(
+                    pair_key=f"mentioned_in:complaint:{complaint.id}:{ip.id}",
+                    rel_type="mentioned_in",
+                    from_kind="complaint",
+                    from_id=complaint.id,
+                    to_kind="ip",
+                    to_id=ip.id,
+                    assertion_kind="verified",
+                    limitation=CONTAINMENT_COMPLAINT,
+                    support=(("complaint", complaint.id),),
+                    explanation=CONTAINMENT_COMPLAINT,
                 )
             )
 
@@ -247,6 +314,68 @@ def correlate(
                     from_id=address_left,
                     to_kind="ip",
                     to_id=address_right,
+                    assertion_kind="verified",
+                    limitation=OVERLAP_LIMITATION,
+                    support=support,
+                    explanation=OVERLAP_LIMITATION,
+                )
+            )
+
+    by_nameserver: dict[str, list[CorrRegistration]] = {}
+    for registration in registrations or []:
+        for raw in registration.nameservers.replace(";", ",").split(","):
+            token = raw.strip().lower().rstrip(".")
+            if not token:
+                continue
+            try:
+                name = normalise_domain(token)
+            except IndicatorRejected:
+                continue
+            by_nameserver.setdefault(name, []).append(registration)
+    for nameserver, registrations_for_name in by_nameserver.items():
+        domain_ids = sorted({row.domain_id for row in registrations_for_name})
+        for domain_left, domain_right in zip(domain_ids, domain_ids[1:], strict=False):
+            support = tuple(
+                ("registration_observation", row.id)
+                for row in registrations_for_name
+                if row.domain_id in {domain_left, domain_right}
+            )
+            add(
+                Proposal(
+                    pair_key=f"overlap-ns:{nameserver}:{domain_left}:{domain_right}",
+                    rel_type="infrastructure_overlap",
+                    from_kind="domain",
+                    from_id=domain_left,
+                    to_kind="domain",
+                    to_id=domain_right,
+                    assertion_kind="verified",
+                    limitation=OVERLAP_LIMITATION,
+                    support=support,
+                    explanation=OVERLAP_LIMITATION,
+                )
+            )
+
+    by_fingerprint: dict[str, list[CorrCertificate]] = {}
+    for certificate in certificates or []:
+        fingerprint = certificate.fingerprint.strip().lower()
+        if fingerprint:
+            by_fingerprint.setdefault(fingerprint, []).append(certificate)
+    for fingerprint, certificates_for_print in by_fingerprint.items():
+        domain_ids = sorted({row.domain_id for row in certificates_for_print})
+        for domain_left, domain_right in zip(domain_ids, domain_ids[1:], strict=False):
+            support = tuple(
+                ("certificate_observation", row.id)
+                for row in certificates_for_print
+                if row.domain_id in {domain_left, domain_right}
+            )
+            add(
+                Proposal(
+                    pair_key=f"overlap-cert:{fingerprint}:{domain_left}:{domain_right}",
+                    rel_type="infrastructure_overlap",
+                    from_kind="domain",
+                    from_id=domain_left,
+                    to_kind="domain",
+                    to_id=domain_right,
                     assertion_kind="verified",
                     limitation=OVERLAP_LIMITATION,
                     support=support,

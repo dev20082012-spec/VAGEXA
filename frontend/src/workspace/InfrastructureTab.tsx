@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, errorText } from "../api/client";
 import type { ObservationList, RelationshipRow, SourceRecord } from "../api/types";
@@ -8,10 +8,12 @@ import { RecordPanel } from "./RecordPanel";
 import { supportedGateway } from "../selection";
 import { useWorkspace } from "./context";
 
+const InfraMap = lazy(() => import("./InfraMap").then((module) => ({ default: module.InfraMap })));
+
 type Indicator = { kind: "domain" | "ip"; value: string };
 
 export function InfrastructureTab() {
-  const { caseId, reloadSummary } = useWorkspace();
+  const { caseId, reloadSummary, canMutate } = useWorkspace();
   const [params] = useSearchParams();
   const observations = useLoad(
     () => api.observations(caseId),
@@ -59,10 +61,23 @@ export function InfrastructureTab() {
       (kind === "all" || item.kind === kind) &&
       (!needle || item.value.toLowerCase().includes(needle)),
   );
+  const selectFromMap = useCallback((nextKind: "domain" | "ip", value: string) => {
+    setSelected({ kind: nextKind, value });
+    setOpen(null);
+  }, []);
 
   return (
     <div className="stack">
       {observations.data ? <p className="notice caution">{observations.data.limitation}</p> : null}
+      {observations.data ? (
+        <Suspense fallback={<Skeleton lines={6} />}>
+          <InfraMap
+            observations={observations.data}
+            gateway={gateway.data?.items ?? []}
+            onSelect={selectFromMap}
+          />
+        </Suspense>
+      ) : null}
       <div className="split">
         <Panel
           title="Indicator explorer"
@@ -134,9 +149,10 @@ export function InfrastructureTab() {
           ) : null}
           {observations.data ? (
             <p className="muted small" style={{ marginTop: 10 }}>
-              Registration data: {observations.data.registration_reason.replace("_", " ")}.
-              Certificates: {observations.data.certificate_reason.replace("_", " ")}. ASN and
-              location: not collected.
+              Registration notes: {observations.data.registration.length}. Certificate notes:{" "}
+              {observations.data.certificates.length}. ASN notes: {observations.data.asn.length}.
+              Live DNS, RDAP, certificate, and ASN lookups run only when this deployment enables
+              passive intelligence. A stored note is not a finding of ownership.
             </p>
           ) : null}
         </Panel>
@@ -153,6 +169,11 @@ export function InfrastructureTab() {
               relationships={relationships.data?.items ?? []}
               gateway={gateway.data?.items ?? []}
               onOpen={setOpen}
+              canMutate={canMutate}
+              onLookup={() => {
+                observations.reload();
+                reloadSummary();
+              }}
             />
           )}
           {open ? (
@@ -162,13 +183,25 @@ export function InfrastructureTab() {
           ) : null}
         </div>
       </div>
-      <RecordObservation
-        caseId={caseId}
-        onStored={() => {
-          observations.reload();
-          reloadSummary();
-        }}
-      />
+      {canMutate ? (
+        <>
+          <RecordObservation
+            caseId={caseId}
+            onStored={() => {
+              observations.reload();
+              reloadSummary();
+            }}
+          />
+          <RecordGateway
+            caseId={caseId}
+            onStored={() => {
+              gateway.reload();
+              observations.reload();
+              reloadSummary();
+            }}
+          />
+        </>
+      ) : null}
     </div>
   );
 }
@@ -180,17 +213,39 @@ function IndicatorDetail({
   relationships,
   gateway,
   onOpen,
+  canMutate,
+  onLookup,
 }: {
   caseId: string;
   item: Indicator;
   observations: ObservationList;
   relationships: RelationshipRow[];
   gateway: SourceRecord[];
+  canMutate: boolean;
   onOpen: (value: { kind: string; id: string }) => void;
+  onLookup: () => void;
 }) {
   const linked = relationships.filter(
     (row) => row.from_label === item.value || row.to_label === item.value,
   );
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupNote, setLookupNote] = useState<string | null>(null);
+
+  async function runLookup(kind: "dns" | "rdap" | "certificates" | "asn") {
+    setLookupError(null);
+    setLookupNote(null);
+    try {
+      if (kind === "dns") await api.lookupDns(caseId, item.value);
+      if (kind === "rdap") await api.lookupRdap(caseId, item.value);
+      if (kind === "certificates") await api.lookupCertificates(caseId, item.value);
+      if (kind === "asn") await api.lookupAsn(caseId, item.value);
+      setLookupNote("Lookup stored.");
+      onLookup();
+    } catch (err) {
+      setLookupError(errorText(err, "The lookup could not be stored."));
+    }
+  }
+
   if (item.kind === "domain") {
     const history = observations.dns
       .filter((row) => row.domain === item.value)
@@ -199,6 +254,21 @@ function IndicatorDetail({
     const answers = new Set(history.map((row) => row.rdata));
     return (
       <Panel title={item.value} subtitle="Domain">
+        {canMutate ? (
+          <div className="actions" style={{ marginBottom: 10 }}>
+            <button className="quiet" type="button" onClick={() => void runLookup("dns")}>
+              Look up DNS
+            </button>
+            <button className="quiet" type="button" onClick={() => void runLookup("rdap")}>
+              Look up RDAP
+            </button>
+            <button className="quiet" type="button" onClick={() => void runLookup("certificates")}>
+              Look up certificates
+            </button>
+          </div>
+        ) : null}
+        {lookupError ? <ErrorBox message={lookupError} /> : null}
+        {lookupNote ? <p className="notice">{lookupNote}</p> : null}
         <h3>DNS observations, oldest first</h3>
         {history.length === 0 ? (
           <p className="muted small">
@@ -255,10 +325,53 @@ function IndicatorDetail({
             </li>
           ))}
         </ul>
+        <h3>Registration notes</h3>
+        {observations.registration.filter((row) => row.domain === item.value).length === 0 ? (
+          <p className="muted small">None stored. No RDAP query was made.</p>
+        ) : null}
+        {observations.registration
+          .filter((row) => row.domain === item.value)
+          .map((row) => (
+            <div key={row.id} className="small">
+              <p>
+                {row.registrant_label} · {row.registrar_label}
+              </p>
+              <p className="mono">
+                Nameservers {row.nameservers}. Registered {row.registered_on}.
+              </p>
+              <p className="muted">{row.limitation}</p>
+              <button
+                className="link"
+                type="button"
+                onClick={() => onOpen({ kind: "registration_observation", id: row.id })}
+              >
+                Source {row.source_record_id}
+              </button>
+            </div>
+          ))}
+        <h3>Certificate notes</h3>
+        {observations.certificates.filter((row) => row.domain === item.value).length === 0 ? (
+          <p className="muted small">None stored. No certificate log was queried.</p>
+        ) : null}
+        {observations.certificates
+          .filter((row) => row.domain === item.value)
+          .map((row) => (
+            <div key={row.id} className="small">
+              <p>
+                {row.issuer_label} · {row.not_before} to {row.not_after}
+              </p>
+              <p className="mono">{row.fingerprint}</p>
+              <p className="muted">{row.limitation}</p>
+              <button
+                className="link"
+                type="button"
+                onClick={() => onOpen({ kind: "certificate_observation", id: row.id })}
+              >
+                Source {row.source_record_id}
+              </button>
+            </div>
+          ))}
         <Related caseId={caseId} rows={linked} />
-        <p className="muted small">
-          Registration, nameserver, and certificate data are not collected in this deployment.
-        </p>
       </Panel>
     );
   }
@@ -266,6 +379,15 @@ function IndicatorDetail({
   const hosting = observations.hosting.filter((row) => row.ip === item.value);
   return (
     <Panel title={item.value} subtitle="IP address. An address is not a location or an identity.">
+      {canMutate ? (
+        <div className="actions" style={{ marginBottom: 10 }}>
+          <button className="quiet" type="button" onClick={() => void runLookup("asn")}>
+            Look up ASN
+          </button>
+        </div>
+      ) : null}
+      {lookupError ? <ErrorBox message={lookupError} /> : null}
+      {lookupNote ? <p className="notice">{lookupNote}</p> : null}
       <h3>Domains observed at this address</h3>
       {domains.length === 0 ? <p className="muted small">None.</p> : null}
       <ul className="list-plain small">
@@ -282,6 +404,28 @@ function IndicatorDetail({
           </li>
         ))}
       </ul>
+      <hr className="divider" />
+      <h3>ASN notes</h3>
+      {observations.asn.filter((row) => row.ip === item.value).length === 0 ? (
+        <p className="muted small">None stored. An address is not located.</p>
+      ) : null}
+      {observations.asn
+        .filter((row) => row.ip === item.value)
+        .map((row) => (
+          <div key={row.id} className="small">
+            <p>
+              AS{row.asn} {row.name}
+            </p>
+            <p className="muted">{row.limitation}</p>
+            <button
+              className="link"
+              type="button"
+              onClick={() => onOpen({ kind: "asn_observation", id: row.id })}
+            >
+              Source {row.source_record_id}
+            </button>
+          </div>
+        ))}
       <hr className="divider" />
       <h3>Hosting notes</h3>
       {hosting.length === 0 ? <p className="muted small">None.</p> : null}
@@ -426,8 +570,150 @@ function RecordObservation({ caseId, onStored }: { caseId: string; onStored: () 
           </button>
         </form>
       </div>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const target = event.currentTarget;
+          const file = (target.elements.namedItem("observation_file") as HTMLInputElement)
+            .files?.[0];
+          if (!file) return;
+          setPending(true);
+          setError(null);
+          setMessage(null);
+          void api
+            .importObservations(caseId, file)
+            .then((body) => {
+              const failed = body.errors.length;
+              setMessage(
+                `Stored ${body.inserted} observation${body.inserted === 1 ? "" : "s"}. ${failed} row${failed === 1 ? "" : "s"} were not stored.`,
+              );
+              target.reset();
+              onStored();
+            })
+            .catch((err: unknown) => {
+              setError(errorText(err, "The observation file was not stored."));
+            })
+            .finally(() => setPending(false));
+        }}
+      >
+        <h3>Import observations you already hold</h3>
+        <p className="muted small">CSV or JSON. Names are not resolved.</p>
+        <label className="field">
+          Observation file
+          <input
+            name="observation_file"
+            type="file"
+            accept=".csv,.json,text/csv,application/json"
+            required
+          />
+        </label>
+        <button className="primary" type="submit" disabled={pending}>
+          Import observations
+        </button>
+      </form>
       {error ? <ErrorBox message={error} /> : null}
       {message ? <p className="notice">{message}</p> : null}
+    </details>
+  );
+}
+
+function RecordGateway({ caseId, onStored }: { caseId: string; onStored: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const target = event.currentTarget;
+    const form = new FormData(target);
+    setPending(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.addGatewayRecord(caseId, {
+        source_record_id: String(form.get("source_record_id") || ""),
+        payment_reference: String(form.get("payment_reference") || ""),
+        payer_account: String(form.get("payer_account") || ""),
+        payer_ifsc: String(form.get("payer_ifsc") || ""),
+        payee_account: String(form.get("payee_account") || ""),
+        payee_ifsc: String(form.get("payee_ifsc") || ""),
+        merchant_domain: String(form.get("merchant_domain") || ""),
+        merchant_label: String(form.get("merchant_label") || ""),
+        amount: String(form.get("amount") || ""),
+        currency: String(form.get("currency") || "INR"),
+        processed_at: new Date(String(form.get("processed_at"))).toISOString(),
+      });
+      target.reset();
+      setMessage("Gateway record stored. Correlation still requires the matching statement row.");
+      onStored();
+    } catch (err) {
+      setError(errorText(err, "The gateway record was not stored."));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <details className="panel">
+      <summary>
+        <strong>Record a payment-gateway row you already hold</strong>{" "}
+        <span className="muted small">
+          A settlement record is not ownership of the merchant domain.
+        </span>
+      </summary>
+      <form onSubmit={(event) => void submit(event)} style={{ marginTop: 12 }}>
+        <div className="grid-2">
+          <label className="field">
+            Source record id
+            <input name="source_record_id" required maxLength={64} />
+          </label>
+          <label className="field">
+            Payment reference
+            <input name="payment_reference" required maxLength={64} />
+          </label>
+          <label className="field">
+            Payer account
+            <input name="payer_account" />
+          </label>
+          <label className="field">
+            Payer IFSC
+            <input name="payer_ifsc" />
+          </label>
+          <label className="field">
+            Payee account
+            <input name="payee_account" required />
+          </label>
+          <label className="field">
+            Payee IFSC
+            <input name="payee_ifsc" required minLength={11} maxLength={11} />
+          </label>
+          <label className="field">
+            Merchant domain
+            <input name="merchant_domain" required />
+          </label>
+          <label className="field">
+            Merchant label
+            <input name="merchant_label" />
+          </label>
+          <label className="field">
+            Amount
+            <input name="amount" required />
+          </label>
+          <label className="field">
+            Currency
+            <input name="currency" defaultValue="INR" required maxLength={3} />
+          </label>
+          <label className="field">
+            Processed at
+            <input name="processed_at" type="datetime-local" required />
+          </label>
+        </div>
+        {error ? <ErrorBox message={error} /> : null}
+        {message ? <p className="notice">{message}</p> : null}
+        <button className="primary" type="submit" disabled={pending}>
+          Store gateway record
+        </button>
+      </form>
     </details>
   );
 }

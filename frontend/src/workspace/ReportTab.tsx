@@ -39,6 +39,19 @@ export function ReportTab() {
         <p className="muted small">
           Generated in the browser from the stored case. Use print to save a PDF.
         </p>
+        <button
+          className="quiet"
+          type="button"
+          onClick={() => {
+            void api.downloadReport(caseId).then((html) => {
+              const blob = new Blob([html], { type: "text/html" });
+              const url = URL.createObjectURL(blob);
+              window.open(url, "_blank", "noopener");
+            });
+          }}
+        >
+          Download server report
+        </button>
         <button className="primary" type="button" onClick={() => window.print()}>
           Print or save as PDF
         </button>
@@ -73,7 +86,12 @@ export function ReportTab() {
             {summary.counts.hosting_observations} hosting notes, {summary.counts.gateway_records}{" "}
             payment-gateway records.
           </li>
-          <li>Registration, certificate, ASN, and live DNS data were not collected.</li>
+          <li>
+            {summary.counts.registration_observations} synthetic registration notes,{" "}
+            {summary.counts.certificate_observations} synthetic certificate notes, and{" "}
+            {summary.counts.asn_observations} synthetic ASN notes. No live RDAP, certificate log, or
+            location lookup was made.
+          </li>
         </ul>
       </section>
 

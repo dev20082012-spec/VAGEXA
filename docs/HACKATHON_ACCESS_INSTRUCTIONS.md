@@ -1,6 +1,9 @@
 # Hackathon access instructions
 
-Open **https://vagexa-rj-demo.fly.dev**.
+The public site was taken offline. Do not send the old address to anyone.
+Use the application on this machine only.
+
+Open **http://127.0.0.1:5173** after the local API and the web app are running.
 
 Sign in as the investigator account created for this deployment. The username
 is `investigator`. The password is the same value already set locally as

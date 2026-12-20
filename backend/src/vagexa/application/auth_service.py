@@ -25,6 +25,7 @@ from vagexa.api.errors import Problem
 from vagexa.domain.passwords import hash_password, verify_password
 
 SESSION_HOURS = 12
+SESSION_IDLE = timedelta(minutes=30)
 LOGIN_WINDOW = timedelta(minutes=15)
 LOGIN_LIMIT = 10
 
@@ -148,11 +149,16 @@ def login(
 
 def principal_from_token(db: Session, token: str) -> Principal | None:
     row = db.scalar(select(DbSession).where(DbSession.token_hash == _token_hash(token)))
-    if row is None or row.revoked_at is not None or row.expires_at <= datetime.now(UTC):
+    now = datetime.now(UTC)
+    if row is None or row.revoked_at is not None or row.expires_at <= now:
+        return None
+    absolute = row.created_at + timedelta(hours=SESSION_HOURS)
+    if absolute <= now:
         return None
     user = db.get(User, row.user_id)
     if user is None or user.status != "active":
         return None
+    row.expires_at = min(absolute, now + SESSION_IDLE)
     return Principal(
         user.id,
         user.username,
@@ -256,6 +262,22 @@ def logout(db: Session, token: str, request_id: str | None) -> None:
         object_id=str(row.id),
         request_id=request_id,
     )
+
+
+def list_users(db: Session, actor: Principal) -> list[dict[str, object]]:
+    if "users.manage" not in actor.permissions:
+        raise Problem(403, "forbidden", "Not allowed", "You cannot list users.")
+    users = list(db.scalars(select(User).order_by(User.username)))
+    return [
+        {
+            "id": str(user.id),
+            "username": user.username,
+            "display_name": user.display_name,
+            "status": user.status,
+            "roles": _roles_for(db, user.id),
+        }
+        for user in users
+    ]
 
 
 def create_user(

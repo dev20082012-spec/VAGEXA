@@ -6,15 +6,37 @@ import { INDICATOR_LABEL, formatDateTime } from "./format";
 import { DEMO_REFERENCE, guideHref } from "./guide";
 import { ClassBadge, Empty, ErrorBox, Metric, Panel, Skeleton, StatusBadge, useLoad } from "./ui";
 
-const SUMMARY_LIMIT = 12;
+function SystemStatus() {
+  const live = useLoad(() => api.healthLive(), [], "The API process did not answer.");
+  const ready = useLoad(() => api.healthReady(), [], "The database did not answer.");
+  const liveOk = live.data?.status === "live";
+  const readyOk = ready.data?.status === "ready";
+  return (
+    <Panel
+      title="Connected services"
+      subtitle="The browser talks only to this application. Database addresses and model keys stay on the server."
+    >
+      <div className="metrics">
+        <Metric label="API process" value={live.loading ? "…" : liveOk ? "Live" : "Unavailable"} />
+        <Metric label="Database" value={ready.loading ? "…" : readyOk ? "Ready" : "Unavailable"} />
+        <Metric label="Version" value={live.data?.version ?? ready.data?.version ?? "…"} />
+      </div>
+      {live.error || ready.error ? (
+        <ErrorBox message={live.error ?? ready.error ?? "A service check failed."} />
+      ) : (
+        <p className="muted small">
+          Synthetic mode is a demonstration. Official records are refused in this deployment.
+        </p>
+      )}
+    </Panel>
+  );
+}
 
 type Overview = { cases: CaseRecord[]; summaries: Record<string, InvestigationSummary> };
 
 async function loadOverview(): Promise<Overview> {
   const { items } = await api.cases();
-  const results = await Promise.allSettled(
-    items.slice(0, SUMMARY_LIMIT).map((item) => api.summary(item.id)),
-  );
+  const results = await Promise.allSettled(items.map((item) => api.summary(item.id)));
   const summaries: Record<string, InvestigationSummary> = {};
   results.forEach((result, index) => {
     if (result.status === "fulfilled") summaries[items[index].id] = result.value;
@@ -38,7 +60,13 @@ export function DashboardPage() {
     () => ({
       transactions: summaries.reduce((sum, item) => sum + item.counts.transactions, 0),
       infrastructure: summaries.reduce(
-        (sum, item) => sum + item.counts.dns_observations + item.counts.hosting_observations,
+        (sum, item) =>
+          sum +
+          item.counts.dns_observations +
+          item.counts.hosting_observations +
+          item.counts.registration_observations +
+          item.counts.certificate_observations +
+          item.counts.asn_observations,
         0,
       ),
       candidates: summaries.reduce(
@@ -83,6 +111,7 @@ export function DashboardPage() {
           </p>
         </div>
       </div>
+      <SystemStatus />
       {overview.error ? <ErrorBox message={overview.error} onRetry={overview.reload} /> : null}
       {overview.loading ? <Skeleton lines={5} /> : null}
       {data ? (
@@ -117,7 +146,11 @@ export function DashboardPage() {
                   <Metric
                     label="Infrastructure observations"
                     value={
-                      demoSummary.counts.dns_observations + demoSummary.counts.hosting_observations
+                      demoSummary.counts.dns_observations +
+                      demoSummary.counts.hosting_observations +
+                      demoSummary.counts.registration_observations +
+                      demoSummary.counts.certificate_observations +
+                      demoSummary.counts.asn_observations
                     }
                   />
                   <Metric label="Supported cross-domain links" value={supported(demoSummary)} />
@@ -145,9 +178,6 @@ export function DashboardPage() {
             <Metric label="Supported relationships" value={totals.supported} />
             <Metric label="Unresolved relationships" value={totals.unresolved} />
           </div>
-          {data.cases.length > SUMMARY_LIMIT ? (
-            <p className="muted small">Totals cover the first {SUMMARY_LIMIT} investigations.</p>
-          ) : null}
           <div className="grid-2">
             <Panel
               title="Important findings"

@@ -10,6 +10,7 @@ from vagexa.adapters.persistence.audit import append_audit
 from vagexa.adapters.persistence.models import Case, CaseAssignment, SyntheticBatch
 from vagexa.api.errors import Problem
 from vagexa.application.auth_service import Principal
+from vagexa.application.case_guard import require_open
 from vagexa.domain.authorization import case_role_allows
 from vagexa.domain.classification import ClassificationRejected, assert_case_classification
 
@@ -166,3 +167,63 @@ def assign_case(
         request_id=request_id,
         detail={"case_role": case_role},
     )
+
+
+def update_title(
+    db: Session,
+    principal: Principal,
+    *,
+    case_id: uuid.UUID,
+    title: str,
+    request_id: str | None,
+) -> Case:
+    case = db.get(Case, case_id)
+    assignment = _assignment(db, principal.id, case_id)
+    if case is None or assignment is None or not case_role_allows(assignment.case_role, "cases.read"):
+        raise Problem(404, "not-found", "Not available", "This case is not available.")
+    if not case_role_allows(assignment.case_role, "cases.mutate"):
+        raise Problem(403, "forbidden", "Not allowed", "You cannot change this case.")
+    require_open(case)
+    cleaned = title.strip()
+    if not cleaned or len(cleaned) > 200:
+        raise Problem(422, "invalid", "Invalid title", "A case title is required.")
+    case.title = cleaned
+    append_audit(
+        db,
+        action="case.update",
+        outcome="success",
+        object_kind="case",
+        actor_id=principal.id,
+        case_id=case.id,
+        object_id=str(case.id),
+        request_id=request_id,
+    )
+    return case
+
+
+def close_case(
+    db: Session,
+    principal: Principal,
+    *,
+    case_id: uuid.UUID,
+    request_id: str | None,
+) -> Case:
+    case = db.get(Case, case_id)
+    assignment = _assignment(db, principal.id, case_id)
+    if case is None or assignment is None or not case_role_allows(assignment.case_role, "cases.read"):
+        raise Problem(404, "not-found", "Not available", "This case is not available.")
+    if not case_role_allows(assignment.case_role, "cases.mutate"):
+        raise Problem(403, "forbidden", "Not allowed", "You cannot close this case.")
+    require_open(case)
+    case.status = "closed"
+    append_audit(
+        db,
+        action="case.close",
+        outcome="success",
+        object_kind="case",
+        actor_id=principal.id,
+        case_id=case.id,
+        object_id=str(case.id),
+        request_id=request_id,
+    )
+    return case

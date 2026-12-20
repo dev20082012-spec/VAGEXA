@@ -23,7 +23,7 @@ These are the limits of the demonstration that was verified on
   keeps the volume.
 - Statement clocks have no time zone and are not converted. Gateway and DNS
   times are UTC. The interface says so on the evidence record.
-- There is no live DNS, certificate, RDAP, ASN, or geolocation lookup.
+- Registration, certificate, and ASN notes in `SYN-DEMO` are synthetic fixture rows. There is no live DNS, RDAP, certificate-log, or geolocation lookup. Documentation ASN 64500 is not a location.
 - There is no copilot and no model.
 - Logout was visible and was not clicked in this release check.
 - A separate click on a graph node, as distinct from the already selected

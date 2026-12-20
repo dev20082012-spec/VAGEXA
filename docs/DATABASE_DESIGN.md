@@ -92,6 +92,10 @@ local-account slice.
 The raw session token exists only in the cookie. The client IP is personal data
 used for session review. It is not copied into analytical logs.
 
+An authenticated request slides `expires_at` forward by 30 minutes, and never
+past 12 hours after `created_at`. A session that is idle for 30 minutes is
+rejected. The absolute lifetime stays 12 hours.
+
 ### `case_assignments`
 
 `case_id`, `user_id`, `case_role` (`lead`, `investigator`, `analyst`,
@@ -108,10 +112,15 @@ used for session review. It is not copied into analytical logs.
 ### `complaints`
 
 `id`, `case_id`, `external_reference`, `reported_at` null, `narrative`,
-`data_classification`, `provenance_id`, `created_at`.
+`amount` null, `currency` null, `data_classification`, `provenance_id`,
+`created_at`.
+
+`amount` and `currency` are stored together or not at all. An amount is a
+reported figure, not a confirmed seed.
 
 Narrative is case data. Queries for the copilot may read it under authorisation.
-Logging it is forbidden.
+Logging it is forbidden. Migration `20261219_0009` creates this table, unique
+on `(case_id, external_reference)`, and an append-only trigger.
 
 ### `parties`
 
@@ -161,7 +170,11 @@ a bank-verified identity.
 `id`, `case_id`, `sha256`, `byte_size`, `original_filename`, `media_type`,
 `storage_key` (server-generated; the original filename is never a path
 segment), `status` (`stored`, `parsed`, `rejected`), `data_classification`,
-`uploaded_by`, `uploaded_at`, `provenance_id`.
+`uploaded_by`, `uploaded_at`, `provenance_id`, `subject_account` null,
+`subject_ifsc` null, `subject_vpa` null.
+
+The subject fields are the investigator-supplied parse subject. They stay on
+the source-file row so a job payload can hold identifiers only.
 
 Unique `(case_id, sha256)`.
 
@@ -277,8 +290,14 @@ resolution is the latest observation, and the API says so.
 
 Migration `20261122_0005` adds `case_id` on `dns_observations`. A global read
 would expose another case's collection time. Phase 1 stores `A` and `AAAA`
-only. `ip_address_id` points at the normalised answer. Certificate and ASN
-tables are still not created.
+only. `ip_address_id` points at the normalised answer.
+
+Migration `20261128_0008` adds append-only `registration_observations`,
+`certificate_observations`, `autonomous_systems`, and `asn_observations`.
+Investigator-supplied notes still use documentation ASNs (64496–64511). When
+`VAGEXA_PASSIVE_INTEL` is on, a lookup may store a public ASN, RDAP row, or
+certificate-transparency row with classification `public_intelligence`. There
+is no geolocation column.
 
 ### `hosting_observations`
 
@@ -354,10 +373,24 @@ synthetic batch id. It is not a blob.
 ### `evidence_records`
 
 `id`, `case_id`, `provenance_id`, `kind` (`source_file`, `transaction`,
-`observation`, `analytical_finding`, `report`), `object_id`, `content_hash`,
-`supersedes_id` null, `created_at`.
+`observation`, `analytical_finding`, `report`, `annotation`, `complaint`),
+`object_id`, `content_hash`,
+`supersedes_id` null, `correction_reason` null, `created_at`.
 
-No `updated_at`. Update and delete triggers raise an exception.
+A correction inserts a second row for the same `(case_id, kind, object_id)`
+with `supersedes_id` pointing at the earlier row. The new `content_hash` is
+`sha256` of the stored object's canonical form. `correction_reason` holds the
+investigator's reason. The reason is not written to application logs. At most
+one row may supersede a given id. Reports and analytical citations use the
+newest row that nothing supersedes. No `updated_at`. Update and delete
+triggers raise an exception.
+
+### `complaint_seeds`
+
+`id`, `case_id`, `complaint_id`, `transaction_id`, `confirmed_by`, `created_at`.
+Unique `(complaint_id, transaction_id)`. A candidate match is not a row here.
+The investigator inserts the row. A trace may bind `complaint_id` only when
+that pair is stored.
 
 ### `findings`
 
@@ -391,7 +424,17 @@ Actions required in the first slice: `auth.login`, `auth.logout`, `case.open`,
 `model_id` null, `created_at`.
 
 This table is case data. It is readable only through the case authorisation
-path. It is append-only.
+path. It is append-only. Migration `20261219_0009` creates it.
+
+### `finding_reviews`
+
+`id`, `finding_id`, `case_id`, `decision` (`investigate_further`, `dismiss`),
+`note`, `decided_by`, `created_at`. Append-only. The finding row is not updated.
+
+### `annotations`
+
+`id`, `case_id`, `target_kind`, `target_id`, `body`, `created_by`, `created_at`.
+Append-only investigator notes.
 
 ## Jobs and synthetic batches
 

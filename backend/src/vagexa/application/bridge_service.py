@@ -17,6 +17,7 @@ from vagexa.adapters.persistence.models import (
 )
 from vagexa.api.errors import Problem
 from vagexa.application.auth_service import Principal
+from vagexa.application.case_guard import require_open
 from vagexa.application.correlation_service import source_record
 from vagexa.application.ingestion_service import resolve_account
 from vagexa.domain.authorization import case_role_allows
@@ -37,6 +38,8 @@ def _case(db: Session, principal: Principal, case_id: uuid.UUID, *, write: bool)
         raise Problem(404, "not-found", "Not available", "This case is not available.")
     if write and not case_role_allows(assignment.case_role, "cases.mutate"):
         raise Problem(403, "forbidden", "Not allowed", "You cannot add source records to this case.")
+    if write:
+        require_open(case)
     return case
 
 

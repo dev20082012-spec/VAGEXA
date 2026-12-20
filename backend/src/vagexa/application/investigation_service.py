@@ -11,15 +11,19 @@ from vagexa.adapters.persistence.models import (
     Account,
     AccountIndicator,
     AnalyticalRun,
+    AsnObservation,
     AuditEvent,
     Case,
     CaseAssignment,
+    CertificateObservation,
     DnsObservation,
     DomainName,
+    EvidenceRecord,
     Finding,
     GatewayRecord,
     HostingObservation,
     IpAddress,
+    RegistrationObservation,
     Relationship,
     Statement,
     TraceFlow,
@@ -29,6 +33,7 @@ from vagexa.adapters.persistence.models import (
 from vagexa.api.errors import Problem
 from vagexa.application import correlation_service
 from vagexa.application.auth_service import Principal
+from vagexa.application.statement_query import superseded_statement_ids
 from vagexa.domain.authorization import case_role_allows
 
 LIMIT = 200
@@ -167,10 +172,31 @@ def summary(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[str, 
         },
         "synthetic_notice": SYNTHETIC_NOTICE if case.data_classification == "synthetic" else None,
         "counts": {
-            "statements": _count(db, Statement, case.id),
-            "transactions": _count(db, Transaction, case.id),
+            "statements": int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(Statement)
+                    .where(Statement.case_id == case.id, Statement.id.not_in(superseded_statement_ids()))
+                )
+                or 0
+            ),
+            "transactions": int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(Transaction)
+                    .join(Statement, Statement.id == Transaction.statement_id)
+                    .where(
+                        Transaction.case_id == case.id,
+                        Statement.id.not_in(superseded_statement_ids()),
+                    )
+                )
+                or 0
+            ),
             "dns_observations": _count(db, DnsObservation, case.id),
             "hosting_observations": _count(db, HostingObservation, case.id),
+            "registration_observations": _count(db, RegistrationObservation, case.id),
+            "certificate_observations": _count(db, CertificateObservation, case.id),
+            "asn_observations": _count(db, AsnObservation, case.id),
             "gateway_records": _count(db, GatewayRecord, case.id),
             "findings": _count(db, Finding, case.id),
             "relationships": len(relationships),
@@ -191,14 +217,18 @@ def entities(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[str,
     subject_rows = db.execute(
         select(Statement.account_id, func.count(Transaction.id))
         .join(Transaction, Transaction.statement_id == Statement.id)
-        .where(Statement.case_id == case.id)
+        .where(Statement.case_id == case.id, Statement.id.not_in(superseded_statement_ids()))
         .group_by(Statement.account_id)
     ).all()
     subjects = {account_id: int(count) for account_id, count in subject_rows}
     counterparty_ids = set(
         db.scalars(
-            select(Transaction.counterparty_account_id).where(
-                Transaction.case_id == case.id, Transaction.counterparty_account_id.is_not(None)
+            select(Transaction.counterparty_account_id)
+            .join(Statement, Statement.id == Transaction.statement_id)
+            .where(
+                Transaction.case_id == case.id,
+                Statement.id.not_in(superseded_statement_ids()),
+                Transaction.counterparty_account_id.is_not(None),
             )
         ).all()
     )
@@ -274,16 +304,26 @@ def entities(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[str,
     }
 
 
-def audit_events(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[str, object]:
+def audit_events(
+    db: Session,
+    principal: Principal,
+    case_id: uuid.UUID,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict[str, object]:
     case = _readable(db, principal, case_id, "audit.read")
-    rows = list(
-        db.scalars(
-            select(AuditEvent)
-            .where(AuditEvent.case_id == case.id)
-            .order_by(AuditEvent.occurred_at.desc(), AuditEvent.id.desc())
-            .limit(50)
-        )
-    )
+    limit = min(max(limit, 1), 200)
+    query = select(AuditEvent).where(AuditEvent.case_id == case.id)
+    if cursor:
+        try:
+            before = int(cursor)
+        except ValueError as exc:
+            raise Problem(422, "invalid", "Invalid cursor", "The audit cursor is not valid.") from exc
+        query = query.where(AuditEvent.id < before)
+    rows = list(db.scalars(query.order_by(AuditEvent.id.desc()).limit(limit + 1)))
+    extra = len(rows) > limit
+    rows = rows[:limit]
     return {
         "items": [
             {
@@ -293,7 +333,49 @@ def audit_events(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[
                 "occurred_at": row.occurred_at.isoformat(),
             }
             for row in rows
-        ]
+        ],
+        "next_cursor": str(rows[-1].id) if extra and rows else None,
+    }
+
+
+def list_evidence(
+    db: Session,
+    principal: Principal,
+    case_id: uuid.UUID,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+    kind: str | None = None,
+) -> dict[str, object]:
+    case = _readable(db, principal, case_id)
+    limit = min(max(limit, 1), 200)
+    query = select(EvidenceRecord).where(EvidenceRecord.case_id == case.id)
+    if kind:
+        query = query.where(EvidenceRecord.kind == kind)
+    if cursor:
+        try:
+            after = uuid.UUID(cursor)
+        except ValueError as exc:
+            raise Problem(422, "invalid", "Invalid cursor", "The evidence cursor is not valid.") from exc
+        query = query.where(EvidenceRecord.id > after)
+    rows = list(db.scalars(query.order_by(EvidenceRecord.id).limit(limit + 1)))
+    extra = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "items": [
+            {
+                "id": str(row.id),
+                "kind": row.kind,
+                "object_id": str(row.object_id),
+                "content_hash": row.content_hash,
+                "provenance_id": str(row.provenance_id),
+                "supersedes_id": str(row.supersedes_id) if row.supersedes_id else None,
+                "correction_reason": row.correction_reason,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "next_cursor": str(rows[-1].id) if extra and rows else None,
     }
 
 

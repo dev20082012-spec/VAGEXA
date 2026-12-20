@@ -13,12 +13,18 @@ from vagexa.application import analysis_service
 router = APIRouter(prefix="/api/v1", tags=["analysis"])
 
 
+class SeedComplaintIn(BaseModel):
+    transaction_id: uuid.UUID
+    complaint_id: uuid.UUID
+
+
 class TraceIn(BaseModel):
     seed_transaction_ids: list[uuid.UUID] = Field(min_length=1, max_length=20)
     policy: str = "fifo"
     policy_version: str = "fifo.v1"
     max_layer: int = Field(default=3, ge=1, le=5)
     currency: str = Field(default="INR", min_length=3, max_length=3)
+    seed_complaints: list[SeedComplaintIn] = Field(default_factory=list, max_length=20)
 
 
 class IndicatorIn(BaseModel):
@@ -54,6 +60,12 @@ def post_trace(case_id: uuid.UUID, body: TraceIn, request: Request, db: Session 
         from vagexa.api.errors import Problem
 
         raise Problem(422, "invalid", "Unsupported policy", "Phase 1 allocation is fifo.v1.")
+    bindings = {item.transaction_id: item.complaint_id for item in body.seed_complaints}
+    unknown = [item for item in bindings if item not in set(body.seed_transaction_ids)]
+    if unknown:
+        from vagexa.api.errors import Problem
+
+        raise Problem(422, "invalid", "Unknown seed", "A complaint binding must name a seed transaction.")
     return analysis_service.run_trace(
         db,
         principal,
@@ -62,6 +74,7 @@ def post_trace(case_id: uuid.UUID, body: TraceIn, request: Request, db: Session 
         max_layer=body.max_layer,
         currency=_currency(body.currency),
         request_id=request_id_of(request),
+        seed_complaints=bindings or None,
     )
 
 
@@ -124,9 +137,15 @@ def get_walk(walk_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str
 
 
 @router.get("/cases/{case_id}/findings")
-def get_findings(case_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
+def get_findings(
+    case_id: uuid.UUID,
+    request: Request,
+    db: Session = DB,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict[str, object]:
     principal = require_principal(request, db)
-    return analysis_service.list_findings(db, principal, case_id)
+    return analysis_service.list_findings(db, principal, case_id, limit=limit, cursor=cursor)
 
 
 @router.get("/findings/{finding_id}")

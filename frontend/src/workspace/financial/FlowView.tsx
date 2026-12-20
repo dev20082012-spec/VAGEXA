@@ -45,7 +45,7 @@ function Hop({
 }
 
 export function FlowView({ caseId }: { caseId: string }) {
-  const { summary, reloadSummary } = useWorkspace();
+  const { summary, reloadSummary, canAnalyse } = useWorkspace();
   const traceId = summary?.latest_trace?.id ?? null;
   const stored = useLoad(
     () => (traceId ? api.getTrace(traceId) : Promise.resolve(null)),
@@ -56,8 +56,14 @@ export function FlowView({ caseId }: { caseId: string }) {
   const trace = fresh ?? stored.data;
   const [open, setOpen] = useState<string | null>(null);
   const debits = useLoad(() => api.transactions(caseId, "?direction=debit&limit=100"), [caseId]);
+  const candidates = useLoad(
+    () => api.seedCandidates(caseId),
+    [caseId],
+    "Seed candidates could not be loaded.",
+  );
   const entities = useLoad(() => api.entities(caseId), [caseId]);
   const [seed, setSeed] = useState("");
+  const [seedComplaint, setSeedComplaint] = useState("");
   const [horizon, setHorizon] = useState("3");
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
@@ -79,7 +85,14 @@ export function FlowView({ caseId }: { caseId: string }) {
     setRunning(true);
     setRunError(null);
     try {
-      setFresh(await api.trace(caseId, [seed], Number(horizon)));
+      setFresh(
+        await api.trace(
+          caseId,
+          [seed],
+          Number(horizon),
+          seedComplaint ? [{ transaction_id: seed, complaint_id: seedComplaint }] : [],
+        ),
+      );
       reloadSummary();
     } catch (err) {
       setRunError(errorText(err, "The trace did not run."));
@@ -225,10 +238,62 @@ export function FlowView({ caseId }: { caseId: string }) {
           title="Run a new trace"
           subtitle="Stores a new analytical run. The statement rows are not changed."
         >
+          {candidates.data && candidates.data.items.length > 0 ? (
+            <div className="notice">
+              <p className="small">{candidates.data.limitation}</p>
+              <ul className="list-plain">
+                {candidates.data.items.map((item) => (
+                  <li key={`${item.complaint_id}-${item.transaction_id}`}>
+                    <button
+                      className="link"
+                      type="button"
+                      onClick={() => {
+                        setSeed(item.transaction_id);
+                        setSeedComplaint(item.confirmed ? item.complaint_id : "");
+                      }}
+                    >
+                      {item.external_reference} · {item.booking_date} · {item.amount}{" "}
+                      {item.currency}
+                    </button>
+                    <span className="muted small"> {item.assertion_kind}</span>
+                    {item.confirmed ? (
+                      <span className="muted small"> confirmed seed</span>
+                    ) : canAnalyse ? (
+                      <button
+                        className="link small"
+                        type="button"
+                        onClick={() => {
+                          void api
+                            .confirmSeed(caseId, item.complaint_id, item.transaction_id)
+                            .then(() => {
+                              setSeed(item.transaction_id);
+                              setSeedComplaint(item.complaint_id);
+                              candidates.reload();
+                            })
+                            .catch((err: unknown) =>
+                              setRunError(errorText(err, "The seed was not confirmed.")),
+                            );
+                        }}
+                      >
+                        Confirm seed
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <form className="toolbar" onSubmit={runTrace}>
             <label className="field">
               Seed payment
-              <select value={seed} onChange={(event) => setSeed(event.target.value)} required>
+              <select
+                value={seed}
+                onChange={(event) => {
+                  setSeed(event.target.value);
+                  setSeedComplaint("");
+                }}
+                required
+              >
                 <option value="">Choose an outgoing payment</option>
                 {(debits.data?.items ?? []).map((row) => (
                   <option key={row.id} value={row.id}>
@@ -248,7 +313,7 @@ export function FlowView({ caseId }: { caseId: string }) {
                 ))}
               </select>
             </label>
-            <button className="primary" type="submit" disabled={running || !seed}>
+            <button className="primary" type="submit" disabled={running || !seed || !canAnalyse}>
               {running ? "Tracing…" : "Run fifo.v1"}
             </button>
           </form>

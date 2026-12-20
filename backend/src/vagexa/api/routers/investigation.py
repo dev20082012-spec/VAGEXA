@@ -7,9 +7,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from vagexa.api.deps import DB, request_id_of, require_principal
-from vagexa.application import bridge_service, correlation_service, investigation_service
+from vagexa.application import (
+    bridge_service,
+    correlation_service,
+    evidence_service,
+    investigation_service,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["investigation"])
+
+
+class EvidenceSupersedeIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class GatewayIn(BaseModel):
@@ -40,9 +49,47 @@ def get_entities(case_id: uuid.UUID, request: Request, db: Session = DB) -> dict
 
 
 @router.get("/cases/{case_id}/audit-events")
-def get_audit(case_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
+def get_audit(
+    case_id: uuid.UUID,
+    request: Request,
+    db: Session = DB,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict[str, object]:
     principal = require_principal(request, db)
-    return investigation_service.audit_events(db, principal, case_id)
+    return investigation_service.audit_events(db, principal, case_id, limit=limit, cursor=cursor)
+
+
+@router.get("/cases/{case_id}/evidence")
+def list_evidence(
+    case_id: uuid.UUID,
+    request: Request,
+    db: Session = DB,
+    limit: int = 50,
+    cursor: str | None = None,
+    kind: str | None = None,
+) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return investigation_service.list_evidence(db, principal, case_id, limit=limit, cursor=cursor, kind=kind)
+
+
+@router.post("/cases/{case_id}/evidence/{evidence_id}/supersede", status_code=201)
+def post_evidence_supersede(
+    case_id: uuid.UUID,
+    evidence_id: uuid.UUID,
+    body: EvidenceSupersedeIn,
+    request: Request,
+    db: Session = DB,
+) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return evidence_service.supersede(
+        db,
+        principal,
+        case_id=case_id,
+        evidence_id=evidence_id,
+        reason=body.reason,
+        request_id=request_id_of(request),
+    )
 
 
 @router.get("/cases/{case_id}/evidence/{object_kind}/{object_id}")

@@ -9,9 +9,20 @@ _engine = None
 _session_factory: sessionmaker[Session] | None = None
 
 
+def _connect_args(url: str) -> dict[str, object]:
+    """Supabase's transaction pooler rejects prepared statements. Direct connections do not."""
+    if "pooler.supabase.com" in url or ":6543" in url:
+        return {"prepare_threshold": None}
+    return {}
+
+
 def init_engine(settings: Settings) -> None:
     global _engine, _session_factory
-    _engine = create_engine(settings.database_url, pool_pre_ping=True)
+    _engine = create_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        connect_args=_connect_args(settings.database_url),
+    )
     _session_factory = sessionmaker(bind=_engine, expire_on_commit=False, class_=Session)
 
 

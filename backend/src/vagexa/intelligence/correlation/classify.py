@@ -27,7 +27,7 @@ class Classified:
 
 CLAIMS = {
     "gateway_merchant": "A gateway record lists this account as the settlement account for this domain.",
-    "mentioned_in": "A statement narration contains this exact host or address.",
+    "mentioned_in": "Stored text contains this exact host or address.",
     "same_payment": "Two statement rows cite the same structured reference.",
     "infrastructure_overlap": (
         "The observations contain the same address or provider string. "

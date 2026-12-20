@@ -1,15 +1,19 @@
 import type {
   ActivityRow,
+  AnnotationRow,
   AuditEventRow,
   CaseRecord,
   CrossCaseSignal,
   Entities,
   FinancialSummary,
+  ComplaintRow,
+  CopilotAnswer,
   FindingRow,
   GraphPayload,
   IndicatorHit,
   IngestionIssue,
   IngestionJob,
+  StatementRow,
   InvestigationSummary,
   ObservationList,
   ProblemBody,
@@ -18,6 +22,7 @@ import type {
   SourceRecord,
   TraceResult,
   TransactionRow,
+  UserRow,
   WalkResult,
 } from "./types";
 
@@ -101,6 +106,8 @@ async function upload<T>(path: string, body: FormData): Promise<T> {
 const caseRoot = (caseId: string) => `/api/v1/cases/${caseId}`;
 
 export const api = {
+  healthLive: () => request<{ status: string; version: string }>("/health/live"),
+  healthReady: () => request<{ status: string; version: string }>("/health/ready"),
   me: async () => {
     const body = await request<SessionBody>("/api/v1/auth/me");
     rememberSession(body);
@@ -132,8 +139,33 @@ export const api = {
     }),
   summary: (caseId: string) => request<InvestigationSummary>(`${caseRoot(caseId)}/summary`),
   entities: (caseId: string) => request<Entities>(`${caseRoot(caseId)}/entities`),
-  auditEvents: (caseId: string) =>
-    request<{ items: AuditEventRow[] }>(`${caseRoot(caseId)}/audit-events`),
+  auditEvents: (caseId: string, cursor?: string | null) =>
+    request<{ items: AuditEventRow[]; next_cursor: string | null }>(
+      `${caseRoot(caseId)}/audit-events${cursor ? `?cursor=${cursor}` : ""}`,
+    ),
+  evidenceList: (caseId: string, query = "") =>
+    request<{
+      items: {
+        id: string;
+        kind: string;
+        object_id: string;
+        content_hash: string;
+        provenance_id: string;
+        supersedes_id: string | null;
+        created_at: string;
+      }[];
+      next_cursor: string | null;
+    }>(`${caseRoot(caseId)}/evidence${query}`),
+  supersedeEvidence: (caseId: string, evidenceId: string, reason: string) =>
+    request<{ id: string; supersedes_id: string; content_hash: string }>(
+      `${caseRoot(caseId)}/evidence/${evidenceId}/supersede`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  updateTitle: (caseId: string, title: string) =>
+    request<CaseRecord>(`${caseRoot(caseId)}/title`, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    }),
   evidence: (caseId: string, kind: string, objectId: string) =>
     request<SourceRecord>(`${caseRoot(caseId)}/evidence/${kind}/${objectId}`),
   relationshipEvidence: (relationshipId: string) =>
@@ -142,15 +174,53 @@ export const api = {
     ),
   gatewayRecords: (caseId: string) =>
     request<{ items: SourceRecord[] }>(`${caseRoot(caseId)}/gateway-records`),
-  uploadDataset: (caseId: string, file: File, subjectAccount: string, subjectIfsc: string) => {
+  addGatewayRecord: (caseId: string, body: Record<string, string>) =>
+    request<SourceRecord>(`${caseRoot(caseId)}/gateway-records`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  uploadDataset: (
+    caseId: string,
+    file: File,
+    subjectAccount: string,
+    subjectIfsc: string,
+    subjectVpa = "",
+  ) => {
     const body = new FormData();
     body.set("file", file);
     if (subjectAccount) body.set("subject_account", subjectAccount);
     if (subjectIfsc) body.set("subject_ifsc", subjectIfsc);
+    if (subjectVpa) body.set("subject_vpa", subjectVpa);
     return upload<IngestionJob>(`${caseRoot(caseId)}/statements`, body);
   },
+  job: (jobId: string) => request<IngestionJob>(`/api/v1/jobs/${jobId}`),
   jobIssues: (jobId: string) =>
     request<{ items: IngestionIssue[] }>(`/api/v1/jobs/${jobId}/issues`),
+  statements: (caseId: string) =>
+    request<{ items: StatementRow[] }>(`${caseRoot(caseId)}/statements`),
+  reprocessStatement: (statementId: string) =>
+    request<IngestionJob>(`/api/v1/statements/${statementId}/reprocess`, { method: "POST" }),
+  caseAccounts: (caseId: string) =>
+    request<{
+      items: {
+        id: string;
+        kind: string;
+        masked: string | null;
+        observations: {
+          id: string;
+          holder_name_raw: string | null;
+          bank_name_raw: string | null;
+          statement_id: string | null;
+        }[];
+      }[];
+    }>(`${caseRoot(caseId)}/accounts`),
+  downloadStatementSource: async (statementId: string) => {
+    const response = await fetch(`/api/v1/statements/${statementId}/source`, {
+      credentials: "include",
+    });
+    if (!response.ok) return fail(response, `/api/v1/statements/${statementId}/source`);
+    return response.blob();
+  },
   transactions: (caseId: string, query = "") =>
     request<{ items: TransactionRow[]; next_cursor: string | null }>(
       `${caseRoot(caseId)}/transactions${query}`,
@@ -160,7 +230,12 @@ export const api = {
   activity: (caseId: string) =>
     request<{ items: ActivityRow[]; comparison: string }>(`${caseRoot(caseId)}/activity`),
   getTrace: (traceId: string) => request<TraceResult>(`/api/v1/traces/${traceId}`),
-  trace: (caseId: string, seedIds: string[], maxLayer: number) =>
+  trace: (
+    caseId: string,
+    seedIds: string[],
+    maxLayer: number,
+    seedComplaints?: { transaction_id: string; complaint_id: string }[],
+  ) =>
     request<TraceResult>(`${caseRoot(caseId)}/traces`, {
       method: "POST",
       body: JSON.stringify({
@@ -169,18 +244,38 @@ export const api = {
         policy_version: "fifo.v1",
         max_layer: maxLayer,
         currency: "INR",
+        seed_complaints: seedComplaints ?? [],
       }),
     }),
   listIndicators: (caseId: string) =>
     request<{ items: IndicatorHit[]; run_id: string | null; parameters?: Record<string, unknown> }>(
       `${caseRoot(caseId)}/indicators`,
     ),
-  indicators: (caseId: string, windowStart: string, windowEnd: string) =>
+  indicators: (
+    caseId: string,
+    windowStart: string,
+    windowEnd: string,
+    thresholds?: {
+      fan_in_min: number;
+      fan_out_min: number;
+      pass_through_ratio: string;
+      pass_through_dwell_hours: string;
+      amount_floor: string;
+    },
+  ) =>
     request<{ items: IndicatorHit[] }>(`${caseRoot(caseId)}/indicator-runs`, {
       method: "POST",
-      body: JSON.stringify({ window_start: windowStart, window_end: windowEnd, currency: "INR" }),
+      body: JSON.stringify({
+        window_start: windowStart,
+        window_end: windowEnd,
+        currency: "INR",
+        ...(thresholds ?? {}),
+      }),
     }),
-  findings: (caseId: string) => request<{ items: FindingRow[] }>(`${caseRoot(caseId)}/findings`),
+  findings: (caseId: string, query = "") =>
+    request<{ items: FindingRow[]; next_cursor: string | null }>(
+      `${caseRoot(caseId)}/findings${query}`,
+    ),
   walk: (caseId: string, accountId: string, direction: string) =>
     request<WalkResult>(`${caseRoot(caseId)}/statement-walks`, {
       method: "POST",
@@ -216,8 +311,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ domain }),
     }),
-  relationships: (caseId: string) =>
-    request<{ items: RelationshipRow[] }>(`${caseRoot(caseId)}/relationships`),
+  relationships: (caseId: string, query = "") =>
+    request<{ items: RelationshipRow[]; next_cursor: string | null }>(
+      `${caseRoot(caseId)}/relationships${query}`,
+    ),
   correlate: (caseId: string) =>
     request<{ inserted: number; already_present: number; items: RelationshipRow[] }>(
       `${caseRoot(caseId)}/correlations`,
@@ -228,4 +325,128 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ note }),
     }),
+  complaints: (caseId: string) =>
+    request<{ items: ComplaintRow[] }>(`${caseRoot(caseId)}/complaints`),
+  seedCandidates: (caseId: string) =>
+    request<{
+      items: {
+        complaint_id: string;
+        external_reference: string;
+        transaction_id: string;
+        amount: string;
+        currency: string;
+        booking_date: string;
+        assertion_kind: string;
+        limitation: string;
+        confirmed?: boolean;
+      }[];
+      limitation: string;
+    }>(`${caseRoot(caseId)}/seed-candidates`),
+  confirmSeed: (caseId: string, complaintId: string, transactionId: string) =>
+    request<{ id: string; complaint_id: string; transaction_id: string }>(
+      `${caseRoot(caseId)}/complaint-seeds`,
+      {
+        method: "POST",
+        body: JSON.stringify({ complaint_id: complaintId, transaction_id: transactionId }),
+      },
+    ),
+  addComplaint: (
+    caseId: string,
+    body: {
+      external_reference: string;
+      narrative: string;
+      reported_at?: string;
+      amount?: string;
+      currency?: string;
+    },
+  ) =>
+    request<ComplaintRow>(`${caseRoot(caseId)}/complaints`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  askCopilot: (caseId: string, tool: string, question: string, evidenceIds: string[] = []) =>
+    request<CopilotAnswer>(`${caseRoot(caseId)}/copilot/queries`, {
+      method: "POST",
+      body: JSON.stringify({
+        tool,
+        question: question || null,
+        mode: "deterministic",
+        evidence_ids: evidenceIds,
+      }),
+    }),
+  copilotHistory: (caseId: string) =>
+    request<{ items: { id: string; tools: string[]; created_at: string }[] }>(
+      `${caseRoot(caseId)}/copilot/queries`,
+    ),
+  reviewFinding: (findingId: string, decision: "investigate_further" | "dismiss", note: string) =>
+    request<{ id: string }>(`/api/v1/findings/${findingId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ decision, note }),
+    }),
+  users: () => request<{ items: UserRow[] }>("/api/v1/users"),
+  createUser: (body: {
+    username: string;
+    display_name: string;
+    password: string;
+    roles: string[];
+  }) =>
+    request<UserRow>("/api/v1/users", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  setUserStatus: (userId: string, status: "active" | "disabled") =>
+    request<{ status: string }>(`/api/v1/users/${userId}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    }),
+  assignCase: (caseId: string, userId: string, caseRole: string) =>
+    request<{ status: string }>(`${caseRoot(caseId)}/assignments`, {
+      method: "POST",
+      body: JSON.stringify({ user_id: userId, case_role: caseRole }),
+    }),
+  closeCase: (caseId: string) =>
+    request<CaseRecord>(`${caseRoot(caseId)}/close`, { method: "POST" }),
+  annotations: (caseId: string) =>
+    request<{ items: AnnotationRow[] }>(`${caseRoot(caseId)}/annotations`),
+  addAnnotation: (caseId: string, body: { target_kind: string; target_id: string; body: string }) =>
+    request<AnnotationRow>(`${caseRoot(caseId)}/annotations`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  lookupDns: (caseId: string, domain: string) =>
+    request<{ inserted: number }>(`${caseRoot(caseId)}/observations/dns`, {
+      method: "POST",
+      body: JSON.stringify({ domain }),
+    }),
+  lookupRdap: (caseId: string, domain: string) =>
+    request<{ id: string }>(`${caseRoot(caseId)}/observations/rdap`, {
+      method: "POST",
+      body: JSON.stringify({ domain }),
+    }),
+  lookupCertificates: (caseId: string, domain: string) =>
+    request<{ inserted: number }>(`${caseRoot(caseId)}/observations/certificates`, {
+      method: "POST",
+      body: JSON.stringify({ domain }),
+    }),
+  lookupAsn: (caseId: string, ip: string) =>
+    request<{ id?: string; inserted?: number }>(`${caseRoot(caseId)}/observations/asn`, {
+      method: "POST",
+      body: JSON.stringify({ ip }),
+    }),
+  downloadReport: async (caseId: string) => {
+    const response = await fetch(`${caseRoot(caseId)}/reports`, {
+      method: "POST",
+      credentials: "include",
+      headers: csrfToken ? { "X-CSRF-Token": csrfToken } : {},
+    });
+    if (!response.ok) return fail(response, `${caseRoot(caseId)}/reports`);
+    return response.text();
+  },
+  downloadCsv: async (caseId: string) => {
+    const response = await fetch(`${caseRoot(caseId)}/transactions.csv`, {
+      credentials: "include",
+    });
+    if (!response.ok) return fail(response, `${caseRoot(caseId)}/transactions.csv`);
+    return response.text();
+  },
 };

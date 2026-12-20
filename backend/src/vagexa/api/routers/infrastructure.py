@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from vagexa.api.deps import DB, request_id_of, require_principal
-from vagexa.application import infrastructure_service
+from vagexa.application import infrastructure_service, lookup_service
 from vagexa.config import Settings
 
 router = APIRouter(prefix="/api/v1", tags=["infrastructure"])
@@ -28,6 +28,10 @@ class ObservationIn(BaseModel):
 
 class LookupIn(BaseModel):
     domain: str = Field(min_length=1, max_length=253)
+
+
+class AddressLookupIn(BaseModel):
+    ip: str = Field(min_length=1, max_length=64)
 
 
 @router.post("/cases/{case_id}/observations", status_code=201)
@@ -102,7 +106,7 @@ def get_observations(case_id: uuid.UUID, request: Request, db: Session = DB) -> 
     return infrastructure_service.list_observations(db, principal, case_id)
 
 
-@router.post("/cases/{case_id}/observations/dns", status_code=409)
+@router.post("/cases/{case_id}/observations/dns")
 def post_lookup(
     case_id: uuid.UUID,
     body: LookupIn,
@@ -110,6 +114,65 @@ def post_lookup(
     db: Session = DB,
 ) -> dict[str, object]:
     principal = require_principal(request, db)
-    infrastructure_service._case(db, principal, case_id, write=True, request_id=request_id_of(request))
-    infrastructure_service.request_passive_lookup(request.app.state.settings, body.domain)
-    return {}
+    return lookup_service.lookup_domain_dns(
+        db,
+        request.app.state.settings,
+        principal,
+        case_id=case_id,
+        domain=body.domain,
+        request_id=request_id_of(request),
+    )
+
+
+@router.post("/cases/{case_id}/observations/rdap")
+def post_rdap(
+    case_id: uuid.UUID,
+    body: LookupIn,
+    request: Request,
+    db: Session = DB,
+) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return lookup_service.lookup_domain_rdap(
+        db,
+        request.app.state.settings,
+        principal,
+        case_id=case_id,
+        domain=body.domain,
+        request_id=request_id_of(request),
+    )
+
+
+@router.post("/cases/{case_id}/observations/certificates")
+def post_certificates(
+    case_id: uuid.UUID,
+    body: LookupIn,
+    request: Request,
+    db: Session = DB,
+) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return lookup_service.lookup_domain_certificates(
+        db,
+        request.app.state.settings,
+        principal,
+        case_id=case_id,
+        domain=body.domain,
+        request_id=request_id_of(request),
+    )
+
+
+@router.post("/cases/{case_id}/observations/asn")
+def post_asn(
+    case_id: uuid.UUID,
+    body: AddressLookupIn,
+    request: Request,
+    db: Session = DB,
+) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return lookup_service.lookup_ip_asn(
+        db,
+        request.app.state.settings,
+        principal,
+        case_id=case_id,
+        ip=body.ip,
+        request_id=request_id_of(request),
+    )

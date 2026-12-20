@@ -23,9 +23,15 @@ def post_correlation(case_id: uuid.UUID, request: Request, db: Session = DB) -> 
 
 
 @router.get("/cases/{case_id}/relationships")
-def get_relationships(case_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
+def get_relationships(
+    case_id: uuid.UUID,
+    request: Request,
+    db: Session = DB,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict[str, object]:
     principal = require_principal(request, db)
-    return correlation_service.list_relationships(db, principal, case_id)
+    return correlation_service.list_relationships(db, principal, case_id, limit=limit, cursor=cursor)
 
 
 @router.get("/relationships/{relationship_id}")

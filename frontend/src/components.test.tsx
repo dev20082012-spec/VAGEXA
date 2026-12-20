@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { GraphEdge, RelationshipRow, SourceRecord } from "./api/types";
 import { compareAmount, formatAmount } from "./format";
 import { supportedGateway, supportedGatewayEdge } from "./selection";
-import { ClassBadge, SourceRecordView } from "./ui";
+import { NETWORK_LEGEND, residualQuestion } from "./legend";
+import { ClassBadge, SourceRecordView, SyntheticNotice } from "./ui";
 
 describe("supported gateway selection", () => {
   const row = (id: string, classification: string): RelationshipRow =>
@@ -15,10 +16,7 @@ describe("supported gateway selection", () => {
     }) as unknown as RelationshipRow;
 
   it("keeps a contradicted gateway record off the opening selection", () => {
-    const chosen = supportedGateway([
-      row("later", "CONTRADICTED"),
-      row("bridge", "CORROBORATED"),
-    ]);
+    const chosen = supportedGateway([row("later", "CONTRADICTED"), row("bridge", "CORROBORATED")]);
     expect(chosen?.id).toBe("bridge");
     const edge = supportedGatewayEdge([
       { id: "e1", kind: "gateway_merchant", classification: "CONTRADICTED" } as GraphEdge,
@@ -33,6 +31,7 @@ describe("formatAmount", () => {
     expect(formatAmount("100000.0000", "INR")).toBe("₹1,00,000.00");
     expect(formatAmount("1820.5000", "INR")).toBe("₹1,820.50");
     expect(formatAmount("0.1234", "INR")).toBe("₹0.1234");
+    expect(formatAmount("100000000000.0001", "INR")).toBe("₹1,00,00,00,00,000.0001");
   });
 
   it("labels other currencies by code", () => {
@@ -83,5 +82,31 @@ describe("evidence components", () => {
     expect(html).toContain("₹1,00,000.00");
     expect(html).toContain("synthetic_payment_gateway");
     expect(html).toContain("synthetic");
+  });
+});
+
+describe("classification banner", () => {
+  it("shows the synthetic notice from the stored classification", () => {
+    const html = renderToStaticMarkup(
+      <SyntheticNotice text="Synthetic demonstration data. These accounts are fictional." />,
+    );
+    expect(html).toContain("Synthetic");
+    expect(html).toContain("fictional");
+  });
+});
+
+describe("network legend and residual wording", () => {
+  it("names verified, inferred, and hypothesis", () => {
+    expect(NETWORK_LEGEND).toContain("verified");
+    expect(NETWORK_LEGEND).toContain("inferred");
+    expect(NETWORK_LEGEND).toContain("hypothesis");
+  });
+
+  it("does not describe a residual as a final beneficiary", () => {
+    const horizon = residualQuestion("outside_horizon", "****0013");
+    const missing = residualQuestion("no_onward_record", "****0053");
+    expect(horizon).toContain("trace horizon");
+    expect(missing).toContain("Request it");
+    expect(`${horizon} ${missing}`).not.toContain("final beneficiary");
   });
 });

@@ -2,10 +2,10 @@
 
 Phase 1 ingestion turns a CSV or JSON dataset into canonical statement legs.
 The original bytes are stored under a server-generated key. The filename is
-metadata only. Parsing, validation, and inserts finish before the upload
-response returns, and the job row records the outcome. A later worker can
-claim the same `jobs` table. This release does not run a separate worker
-process.
+metadata only. The upload stores a queued job whose payload holds identifiers.
+A worker claims the job with `FOR UPDATE SKIP LOCKED`. Local synthetic mode
+may finish the job in the request when `VAGEXA_WORKER_INLINE=true`. The API
+returns `202` with the job id.
 
 ## Formats
 
@@ -23,8 +23,8 @@ JSON is an array of objects, or `{ "records": [ ... ] }`.
 
 ## Job status
 
-`queued` and `cancelled` exist for a later worker. This release finishes the
-job inside the request:
+`queued` and `cancelled` are live statuses. A stuck `running` lock is released
+after five minutes. Three failed attempts mark the job `failed`:
 
 - `failed` means the file could not be read: empty, bad encoding, malformed
   syntax, or missing columns. No transactions are inserted. The issue explains

@@ -13,11 +13,16 @@ from vagexa.adapters.persistence.models import (
     AnalyticalRun,
     Case,
     CaseAssignment,
+    CertificateObservation,
+    Complaint,
+    ComplaintSeed,
     DnsObservation,
     DomainName,
     EvidenceRecord,
+    GatewayRecord,
     HostingObservation,
     IpAddress,
+    RegistrationObservation,
     Relationship,
     RelationshipSupport,
     Statement,
@@ -116,15 +121,16 @@ def case_graph(
     cited = _cited_accounts(rows)
     if focus is not None and focus not in cited:
         raise Problem(404, "not-found", "Not available", "This account is not available in the case.")
-    evidence = {
-        row.object_id: row.id
-        for row in db.scalars(
+    evidence_rows = list(
+        db.scalars(
             select(EvidenceRecord).where(
                 EvidenceRecord.case_id == case.id,
                 EvidenceRecord.kind == "transaction",
             )
         )
-    }
+    )
+    superseded = {row.supersedes_id for row in evidence_rows if row.supersedes_id}
+    evidence = {row.object_id: row.id for row in evidence_rows if row.id not in superseded}
     legs = [
         GraphLeg(
             transaction_id=str(tx.id),
@@ -149,6 +155,7 @@ def case_graph(
     residuals: list[GraphResidual] = []
     if run is not None:
         tx_dates = {tx.id: tx.booking_date for tx, _account, _parser in rows}
+        tx_provenance = {tx.id: str(tx.provenance_id) for tx, _account, _parser in rows}
         for flow in db.scalars(select(TraceFlow).where(TraceFlow.analytical_run_id == run.id)):
             booked = tx_dates.get(flow.source_transaction_id)
             if booking_date_from or booking_date_to:
@@ -173,6 +180,10 @@ def case_graph(
                     source_transaction_id=str(flow.source_transaction_id),
                     trace_run_id=str(run.id),
                     booking_date=booked,
+                    evidence_id=str(evidence[flow.source_transaction_id])
+                    if flow.source_transaction_id in evidence
+                    else None,
+                    provenance_id=tx_provenance.get(flow.source_transaction_id),
                 )
             )
         for residual in db.scalars(select(TraceResidual).where(TraceResidual.analytical_run_id == run.id)):
@@ -472,6 +483,20 @@ def cross_case_signals(
                     "limitations": SIGNAL_LIMITATION,
                 }
             )
+    for signal in _complaint_signals(db, case.id):
+        match = next(
+            (
+                item
+                for item in items
+                if item.get("identifier_kind") == signal["identifier_kind"]
+                and item.get("masked") == signal["masked"]
+            ),
+            None,
+        )
+        if match is None:
+            items.append(signal)
+        else:
+            match["complaint_count"] = signal["complaint_count"]
     items.extend(_indicator_signals(db, case.id))
     items.sort(key=lambda item: (str(item["identifier_kind"]), str(item["masked"])))
     append_audit(
@@ -488,16 +513,136 @@ def cross_case_signals(
     return {"items": items}
 
 
+def _complaint_signals(db: Session, case_id: uuid.UUID) -> list[dict[str, object]]:
+    """Exact shared account+IFSC or VPA across two complaints. Narratives stay off the signal."""
+    complaints = list(db.scalars(select(Complaint).where(Complaint.case_id == case_id)))
+    if len(complaints) < 2:
+        return []
+    superseded = select(Statement.supersedes_statement_id).where(
+        Statement.supersedes_statement_id.is_not(None)
+    )
+    by_account: dict[uuid.UUID, set[uuid.UUID]] = {}
+    by_vpa: dict[str, set[uuid.UUID]] = {}
+    confirmed = list(db.scalars(select(ComplaintSeed).where(ComplaintSeed.case_id == case_id)))
+    seed_pairs = {(row.complaint_id, row.transaction_id) for row in confirmed}
+    for complaint in complaints:
+        matches: list[Transaction] = []
+        if complaint.amount is not None and complaint.currency:
+            matches = list(
+                db.scalars(
+                    select(Transaction)
+                    .join(Statement, Statement.id == Transaction.statement_id)
+                    .where(
+                        Transaction.case_id == case_id,
+                        Transaction.direction == "debit",
+                        Statement.id.not_in(superseded),
+                        Transaction.amount == complaint.amount,
+                        Transaction.currency == complaint.currency,
+                    )
+                )
+            )
+        confirmed_ids = {tx_id for complaint_id, tx_id in seed_pairs if complaint_id == complaint.id}
+        rows = matches
+        if confirmed_ids:
+            extra = list(db.scalars(select(Transaction).where(Transaction.id.in_(confirmed_ids))))
+            seen = {row.id for row in rows}
+            rows = rows + [row for row in extra if row.id not in seen]
+        for row in rows:
+            if row.counterparty_account_id:
+                by_account.setdefault(row.counterparty_account_id, set()).add(complaint.id)
+            vpa = (row.extracted_vpa or "").strip().lower()
+            if vpa:
+                by_vpa.setdefault(vpa, set()).add(complaint.id)
+    items: list[dict[str, object]] = []
+    accounts = (
+        {row.id: row for row in db.scalars(select(Account).where(Account.id.in_(by_account)))}
+        if by_account
+        else {}
+    )
+    for account_id, complaint_ids in by_account.items():
+        if len(complaint_ids) < 2:
+            continue
+        account = accounts.get(account_id)
+        if account is None:
+            continue
+        items.append(
+            {
+                "identifier_kind": "account",
+                "masked": _mask(account),
+                "complaint_count": len(complaint_ids),
+                "other_case_count": 0,
+                "assertion_kind": "inferred",
+                "method": "exact_identifier",
+                "limitations": SIGNAL_LIMITATION,
+            }
+        )
+    for vpa, complaint_ids in by_vpa.items():
+        if len(complaint_ids) < 2:
+            continue
+        items.append(
+            {
+                "identifier_kind": "vpa",
+                "masked": f"****{vpa[-4:]}" if len(vpa) >= 4 else "****",
+                "complaint_count": len(complaint_ids),
+                "other_case_count": 0,
+                "assertion_kind": "inferred",
+                "method": "exact_identifier",
+                "limitations": SIGNAL_LIMITATION,
+            }
+        )
+    return items
+
+
 def _indicator_signals(db: Session, case_id: uuid.UUID) -> list[dict[str, object]]:
     domain_ids = set(
         db.scalars(select(DnsObservation.domain_id).where(DnsObservation.case_id == case_id)).all()
     )
+    domain_ids.update(
+        db.scalars(select(GatewayRecord.merchant_domain_id).where(GatewayRecord.case_id == case_id)).all()
+    )
+    domain_ids.update(
+        db.scalars(
+            select(RegistrationObservation.domain_id).where(RegistrationObservation.case_id == case_id)
+        ).all()
+    )
+    domain_ids.update(
+        db.scalars(
+            select(CertificateObservation.domain_id).where(CertificateObservation.case_id == case_id)
+        ).all()
+    )
+    ip_ids = set(
+        db.scalars(
+            select(DnsObservation.ip_address_id).where(
+                DnsObservation.case_id == case_id, DnsObservation.ip_address_id.is_not(None)
+            )
+        ).all()
+    )
+    ip_ids.update(
+        db.scalars(
+            select(HostingObservation.ip_address_id).where(
+                HostingObservation.case_id == case_id, HostingObservation.ip_address_id.is_not(None)
+            )
+        ).all()
+    )
     signals: list[dict[str, object]] = []
     if domain_ids:
+        dns_cases = select(DnsObservation.domain_id, DnsObservation.case_id).where(
+            DnsObservation.domain_id.in_(domain_ids), DnsObservation.case_id != case_id
+        )
+        gateway_cases = select(GatewayRecord.merchant_domain_id, GatewayRecord.case_id).where(
+            GatewayRecord.merchant_domain_id.in_(domain_ids), GatewayRecord.case_id != case_id
+        )
+        registration_cases = select(RegistrationObservation.domain_id, RegistrationObservation.case_id).where(
+            RegistrationObservation.domain_id.in_(domain_ids),
+            RegistrationObservation.case_id != case_id,
+        )
+        certificate_cases = select(CertificateObservation.domain_id, CertificateObservation.case_id).where(
+            CertificateObservation.domain_id.in_(domain_ids),
+            CertificateObservation.case_id != case_id,
+        )
+        union = dns_cases.union(gateway_cases, registration_cases, certificate_cases).subquery()
         counts = db.execute(
-            select(DnsObservation.domain_id, func.count(func.distinct(DnsObservation.case_id)))
-            .where(DnsObservation.domain_id.in_(domain_ids), DnsObservation.case_id != case_id)
-            .group_by(DnsObservation.domain_id)
+            select(union.c.domain_id, func.count(func.distinct(union.c.case_id))).group_by(union.c.domain_id)
         ).all()
         names = {
             row.id: row.name_norm
@@ -510,6 +655,40 @@ def _indicator_signals(db: Session, case_id: uuid.UUID) -> list[dict[str, object
                 {
                     "identifier_kind": "domain",
                     "masked": names[domain_id],
+                    "other_case_count": int(count),
+                    "assertion_kind": "inferred",
+                    "method": "exact_identifier",
+                    "limitations": OVERLAP_LIMITATION,
+                }
+            )
+    if ip_ids:
+        union = (
+            select(DnsObservation.ip_address_id, DnsObservation.case_id)
+            .where(DnsObservation.ip_address_id.in_(ip_ids), DnsObservation.case_id != case_id)
+            .union(
+                select(HostingObservation.ip_address_id, HostingObservation.case_id).where(
+                    HostingObservation.ip_address_id.in_(ip_ids),
+                    HostingObservation.ip_address_id.is_not(None),
+                    HostingObservation.case_id != case_id,
+                )
+            )
+            .subquery()
+        )
+        counts = db.execute(
+            select(union.c.ip_address_id, func.count(func.distinct(union.c.case_id))).group_by(
+                union.c.ip_address_id
+            )
+        ).all()
+        addresses = {
+            row.id: str(row.address) for row in db.scalars(select(IpAddress).where(IpAddress.id.in_(ip_ids)))
+        }
+        for ip_id, count in counts:
+            if int(count) < 1 or ip_id not in addresses:
+                continue
+            signals.append(
+                {
+                    "identifier_kind": "ip",
+                    "masked": addresses[ip_id],
                     "other_case_count": int(count),
                     "assertion_kind": "inferred",
                     "method": "exact_identifier",

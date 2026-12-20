@@ -15,6 +15,8 @@ type Filters = {
   amountMin: string;
   amountMax: string;
   accountId: string;
+  rail: string;
+  includeSuperseded: boolean;
 };
 
 const EMPTY: Filters = {
@@ -25,6 +27,8 @@ const EMPTY: Filters = {
   amountMin: "",
   amountMax: "",
   accountId: "",
+  rail: "",
+  includeSuperseded: false,
 };
 
 function query(filters: Filters, offset: string | null): string {
@@ -36,6 +40,8 @@ function query(filters: Filters, offset: string | null): string {
   if (filters.amountMin) params.set("amount_min", filters.amountMin);
   if (filters.amountMax) params.set("amount_max", filters.amountMax);
   if (filters.accountId) params.set("account_id", filters.accountId);
+  if (filters.rail) params.set("rail", filters.rail);
+  if (filters.includeSuperseded) params.set("include_superseded", "true");
   if (offset) params.set("offset", offset);
   return `?${params.toString()}`;
 }
@@ -141,6 +147,25 @@ export function TransactionsView({ caseId }: { caseId: string }) {
       <Panel
         title="Transaction explorer"
         subtitle="Statement rows stored for this case. Only posted rows are ingested."
+        actions={
+          <button
+            className="quiet"
+            type="button"
+            onClick={() => {
+              void api.downloadCsv(caseId).then((text) => {
+                const blob = new Blob([text], { type: "text/csv" });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = "transactions.csv";
+                link.click();
+                URL.revokeObjectURL(url);
+              });
+            }}
+          >
+            Export CSV
+          </button>
+        }
       >
         <div className="toolbar">
           <label className="field">
@@ -177,6 +202,36 @@ export function TransactionsView({ caseId }: { caseId: string }) {
                 setDraft({ ...draft, currency: event.target.value.toUpperCase() })
               }
             />
+          </label>
+          <label className="field">
+            Rail
+            <select
+              value={draft.rail}
+              onChange={(event) => setDraft({ ...draft, rail: event.target.value })}
+            >
+              <option value="">All rails</option>
+              <option value="upi">UPI</option>
+              <option value="imps">IMPS</option>
+              <option value="neft">NEFT</option>
+              <option value="rtgs">RTGS</option>
+              <option value="cash">Cash</option>
+              <option value="cheque">Cheque</option>
+              <option value="card">Card</option>
+              <option value="internal">Internal</option>
+              <option value="unknown">Unknown</option>
+            </select>
+          </label>
+          <label className="field">
+            Superseded parses
+            <select
+              value={draft.includeSuperseded ? "yes" : "no"}
+              onChange={(event) =>
+                setDraft({ ...draft, includeSuperseded: event.target.value === "yes" })
+              }
+            >
+              <option value="no">Current statements only</option>
+              <option value="yes">Include superseded rows</option>
+            </select>
           </label>
           <label className="field">
             From

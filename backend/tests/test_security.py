@@ -29,6 +29,22 @@ def _login(client: TestClient, username: str, password: str) -> str:
     return token
 
 
+def test_bravo_login_returns_a_bearer_token(client: TestClient) -> None:
+    _user("bravo-user", "correct-horse", "investigator")
+    login = client.post("/api/v1/auth/login", json={"email": "bravo-user", "password": "correct-horse"})
+    assert login.status_code == 200, login.text
+    token = login.json()["accessToken"]
+    assert token
+    assert "correct-horse" not in token
+    client.cookies.clear()
+    info = client.get("/api/v1/auth/user", headers={"Authorization": f"Bearer {token}"})
+    assert info.status_code == 200, info.text
+    body = info.json()
+    assert body["id"]
+    assert body["name"] == "bravo-user"
+    assert body["email"] == "bravo-user"
+
+
 def test_password_is_hashed_not_stored_plaintext() -> None:
     stored = hash_password("correct-horse")
     assert stored != "correct-horse"
@@ -47,6 +63,7 @@ def test_cookie_is_httponly_and_login_does_not_echo_password(client: TestClient)
     assert "samesite=lax" in cookie
     assert "correct-horse" not in cookie
     assert "correct-horse" not in response.text
+    assert "accessToken" not in response.json()
 
 
 def test_disabled_account_cannot_sign_in(client: TestClient) -> None:
@@ -188,3 +205,115 @@ def test_login_failure_audit_does_not_store_the_password(
     captured = capsys.readouterr()
     assert "super-secret-value" not in captured.out
     assert "super-secret-value" not in captured.err
+
+
+def test_parse_log_does_not_contain_a_full_account_number(
+    client: TestClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _user("log-user", "correct-horse", "investigator")
+    _login(client, "log-user", "correct-horse")
+    created = client.post(
+        "/api/v1/cases",
+        json={
+            "reference": "SYN-LOG",
+            "title": "Synthetic log",
+            "opened_on": "2026-01-15",
+            "data_classification": "synthetic",
+        },
+    )
+    assert created.status_code == 201, created.text
+    payload = (
+        b"line_number,booking_date,booking_time,direction,amount,currency,rail,narration,"
+        b"counterparty_account,counterparty_ifsc,reference\n"
+        b"1,2026-03-01,09:00:00,debit,10.0000,INR,imps,secret narration text,"
+        b"900000000099,SYNB0000001,REF-L1\n"
+    )
+    uploaded = client.post(
+        f"/api/v1/cases/{created.json()['id']}/statements",
+        files={"file": ("log.csv", payload, "text/csv")},
+        data={"subject_account": "900000000090", "subject_ifsc": "SYNB0000001"},
+    )
+    assert uploaded.status_code == 202, uploaded.text
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "900000000090" not in combined
+    assert "900000000099" not in combined
+    assert "secret narration text" not in combined
+
+
+def test_bearer_logout_revokes_the_presented_token(client: TestClient) -> None:
+    _user("bravo-out", "correct-horse", "investigator")
+    login = client.post("/api/v1/auth/login", json={"email": "bravo-out", "password": "correct-horse"})
+    token = login.json()["accessToken"]
+    client.cookies.clear()
+    gone = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert gone.status_code == 204
+    denied = client.get("/api/v1/auth/user", headers={"Authorization": f"Bearer {token}"})
+    assert denied.status_code == 401
+
+
+def test_idle_session_is_rejected(client: TestClient) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from vagexa.adapters.persistence.models import Session as DbSession
+
+    _user("idle-user", "correct-horse", "investigator")
+    _login(client, "idle-user", "correct-horse")
+    init_engine(load_settings())
+    db = open_session()
+    try:
+        row = db.query(DbSession).one()
+        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+    denied = client.get("/api/v1/auth/me")
+    assert denied.status_code == 401
+
+
+def test_account_reveal_is_audited_without_the_full_number(client: TestClient) -> None:
+    from sqlalchemy import select
+
+    from vagexa.adapters.persistence.models import AuditEvent
+
+    _user("reveal-owner", "correct-horse", "investigator")
+    _login(client, "reveal-owner", "correct-horse")
+    created = client.post(
+        "/api/v1/cases",
+        json={
+            "reference": "SYN-REVEAL",
+            "title": "Reveal",
+            "opened_on": "2026-03-01",
+            "data_classification": "synthetic",
+        },
+    )
+    case_id = created.json()["id"]
+    uploaded = client.post(
+        f"/api/v1/cases/{case_id}/statements",
+        files={
+            "file": (
+                "reveal.csv",
+                b"line_number,booking_date,direction,amount,currency,rail,narration,"
+                b"counterparty_account,counterparty_ifsc,reference\n"
+                b"1,2026-03-01,debit,10.0000,INR,imps,note,900000000099,SYNB0000001,REF-V\n",
+                "text/csv",
+            )
+        },
+        data={"subject_account": "900000000090", "subject_ifsc": "SYNB0000001"},
+    )
+    assert uploaded.status_code == 202, uploaded.text
+    accounts = client.get(f"/api/v1/cases/{case_id}/accounts")
+    account_id = accounts.json()["items"][0]["id"]
+    detail = client.get(f"/api/v1/accounts/{account_id}")
+    assert detail.status_code == 200
+    init_engine(load_settings())
+    db = open_session()
+    try:
+        rows = list(db.scalars(select(AuditEvent).where(AuditEvent.action == "account.reveal")))
+        assert rows
+        blob = str([row.detail for row in rows])
+        assert "900000000090" not in blob
+        assert "900000000099" not in blob
+        assert any((row.detail or {}).get("suffix") for row in rows if row.outcome == "success")
+    finally:
+        db.close()

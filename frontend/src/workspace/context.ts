@@ -7,6 +7,9 @@ export type WorkspaceContext = {
   summary: InvestigationSummary | null;
   summaryError: string | null;
   reloadSummary: () => void;
+  reloadRecord: () => void;
+  canMutate: boolean;
+  canAnalyse: boolean;
 };
 
 export function useWorkspace(): WorkspaceContext {

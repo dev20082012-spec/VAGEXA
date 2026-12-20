@@ -65,7 +65,7 @@ export function shortId(value: string | null | undefined): string {
 
 export const REL_LABEL: Record<string, string> = {
   gateway_merchant: "Gateway settlement record",
-  mentioned_in: "Host named in narration",
+  mentioned_in: "Host named in stored text",
   infrastructure_overlap: "Shared infrastructure",
   same_payment: "Same payment reference",
   transfer: "Statement transfer",
@@ -87,7 +87,11 @@ export const KIND_LABEL: Record<string, string> = {
   transaction: "Statement row",
   dns_observation: "DNS observation",
   hosting_observation: "Hosting note",
+  registration_observation: "Registration note",
+  certificate_observation: "Certificate note",
+  asn_observation: "ASN note",
   gateway_record: "Payment-gateway record",
+  complaint: "Complaint",
   account: "Account",
   domain: "Domain",
   ip: "IP address",
@@ -107,7 +111,7 @@ export const RULE_GUIDANCE: Record<
 > = {
   gateway_merchant: {
     missing: [
-      "Who registered or operates the merchant domain. Registration data is not collected in this deployment.",
+      "Who operates the merchant domain. A synthetic registration note is not a live RDAP record and does not identify an operator.",
       "The gateway's merchant onboarding file for the settlement account.",
     ],
     alternatives: [

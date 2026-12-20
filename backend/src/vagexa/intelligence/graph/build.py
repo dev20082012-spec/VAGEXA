@@ -51,6 +51,8 @@ class GraphFlow:
     source_transaction_id: str
     trace_run_id: str
     booking_date: date | None
+    evidence_id: str | None = None
+    provenance_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -224,8 +226,8 @@ def _attach_flows(edges: list[GraphEdge], flows: list[GraphFlow]) -> list[GraphE
                     amount=_money(flow.amount),
                     currency=flow.currency,
                     booking_date=flow.booking_date.isoformat() if flow.booking_date else None,
-                    provenance_id=None,
-                    evidence_ids=[],
+                    provenance_id=flow.provenance_id,
+                    evidence_ids=[flow.evidence_id] if flow.evidence_id else [],
                     source_transaction_ids=[flow.source_transaction_id],
                     layer_to=flow.layer_to,
                     trace_run_id=flow.trace_run_id,
@@ -251,6 +253,8 @@ def _attach_flows(edges: list[GraphEdge], flows: list[GraphFlow]) -> list[GraphE
         if match is not None:
             match.layer_to = flow.layer_to
             match.trace_run_id = flow.trace_run_id
+            if flow.evidence_id and flow.evidence_id not in match.evidence_ids:
+                match.evidence_ids = [*match.evidence_ids, flow.evidence_id]
             match.explanation = (
                 f"Statement edge. fifo.v1 allocated this amount at layer {flow.layer_to}. "
                 "This is not proof the same funds continued."
@@ -268,8 +272,8 @@ def _attach_flows(edges: list[GraphEdge], flows: list[GraphFlow]) -> list[GraphE
                 amount=amount,
                 currency=flow.currency,
                 booking_date=flow.booking_date.isoformat() if flow.booking_date else None,
-                provenance_id=None,
-                evidence_ids=[],
+                provenance_id=flow.provenance_id,
+                evidence_ids=[flow.evidence_id] if flow.evidence_id else [],
                 source_transaction_ids=[flow.source_transaction_id],
                 layer_to=flow.layer_to,
                 trace_run_id=flow.trace_run_id,

@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -11,6 +12,7 @@ from vagexa.api.deps import DB, request_id_of, require_principal
 from vagexa.api.errors import Problem
 from vagexa.application import case_service, ingestion_service
 from vagexa.application.auth_service import Principal
+from vagexa.application.statement_query import superseded_statement_ids
 from vagexa.config import Settings
 
 router = APIRouter(prefix="/api/v1", tags=["ingestion"])
@@ -23,11 +25,18 @@ def _mask(number: str | None) -> str | None:
     return f"****{tail}"
 
 
+def _account_key(account: Account | None) -> str | None:
+    if account is None:
+        return None
+    return account.account_number_norm or account.vpa_norm
+
+
 def _job_body(job: Job) -> dict[str, object]:
     payload = job.payload or {}
     return {
         "id": str(job.id),
         "case_id": str(job.case_id),
+        "kind": job.kind,
         "status": job.status,
         "error_code": job.error_code,
         "created_at": job.created_at.isoformat() if job.created_at else None,
@@ -50,7 +59,7 @@ def _job_body(job: Job) -> dict[str, object]:
     }
 
 
-@router.post("/cases/{case_id}/statements", status_code=201)
+@router.post("/cases/{case_id}/statements", status_code=202, response_model=None)
 async def upload_statement(
     case_id: uuid.UUID,
     request: Request,
@@ -59,7 +68,7 @@ async def upload_statement(
     subject_ifsc: str | None = Form(None),
     subject_vpa: str | None = Form(None),
     db: Session = DB,
-) -> dict[str, object]:
+) -> dict[str, object] | JSONResponse:
     principal = require_principal(request, db)
     settings: Settings = request.app.state.settings
     payload = await file.read(settings.upload_max_bytes + 1)
@@ -77,7 +86,7 @@ async def upload_statement(
     )
     body = _job_body(job)
     if job.payload.get("idempotent_replay"):
-        return body
+        return JSONResponse(body, status_code=200)
     return body
 
 
@@ -122,11 +131,57 @@ def _readable(db: Session, principal: Principal, case_id: uuid.UUID) -> None:
         raise
 
 
+@router.get("/cases/{case_id}/statements")
+def list_statements(
+    case_id: uuid.UUID,
+    request: Request,
+    db: Session = DB,
+    include_superseded: bool = False,
+) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return ingestion_service.list_statements(db, principal, case_id, include_superseded)
+
+
+@router.post("/statements/{statement_id}/reprocess", status_code=202)
+def reprocess_statement(statement_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
+    principal = require_principal(request, db)
+    settings: Settings = request.app.state.settings
+    job = ingestion_service.reprocess_statement(db, settings, principal, statement_id, request_id_of(request))
+    return _job_body(job)
+
+
+@router.get("/statements/{statement_id}/source")
+def statement_source(statement_id: uuid.UUID, request: Request, db: Session = DB) -> Response:
+    principal = require_principal(request, db)
+    settings: Settings = request.app.state.settings
+    payload, filename, media_type = ingestion_service.statement_source_bytes(
+        db, settings, principal, statement_id
+    )
+    return Response(
+        content=payload,
+        media_type=media_type or "application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/cases/{case_id}/accounts")
+def list_accounts(case_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return ingestion_service.list_case_accounts(db, principal, case_id)
+
+
+@router.get("/accounts/{account_id}")
+def get_account(account_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return ingestion_service.account_detail(db, principal, account_id, request_id_of(request))
+
+
 @router.get("/cases/{case_id}/transactions")
 def list_transactions(
     case_id: uuid.UUID,
     request: Request,
     db: Session = DB,
+    include_superseded: bool = False,
     direction: str | None = None,
     currency: str | None = None,
     rail: str | None = None,
@@ -145,10 +200,12 @@ def list_transactions(
         raise Problem(422, "invalid", "Invalid page", "The page offset is outside the allowed range.")
     limit = min(max(limit, 1), 100)
     query = select(Transaction).where(Transaction.case_id == case_id)
+    if not include_superseded or account_id:
+        query = query.join(Statement, Statement.id == Transaction.statement_id)
+    if not include_superseded:
+        query = query.where(Statement.id.not_in(superseded_statement_ids()))
     if account_id:
-        query = query.join(Statement, Statement.id == Transaction.statement_id).where(
-            Statement.account_id == account_id
-        )
+        query = query.where(Statement.account_id == account_id)
     if direction:
         query = query.where(Transaction.direction == direction)
     if currency:
@@ -203,9 +260,11 @@ def list_transactions(
             {
                 "id": str(row.id),
                 "account_id": str(statements[row.statement_id]) if row.statement_id in statements else None,
-                "account_masked": _mask(accounts[statements[row.statement_id]].account_number_norm)
-                if statements.get(row.statement_id) in accounts
-                else None,
+                "account_masked": _mask(
+                    _account_key(accounts.get(statements[row.statement_id]))
+                    if row.statement_id in statements
+                    else None
+                ),
                 "counterparty_account_id": str(row.counterparty_account_id)
                 if row.counterparty_account_id
                 else None,
@@ -217,10 +276,13 @@ def list_transactions(
                 "amount": f"{row.amount:.4f}",
                 "currency": row.currency.strip(),
                 "rail": row.rail,
-                "counterparty_masked": _mask(accounts[row.counterparty_account_id].account_number_norm)
+                "counterparty_masked": _mask(_account_key(accounts.get(row.counterparty_account_id)))
                 if row.counterparty_account_id in accounts
                 else None,
                 "counterparty_resolution": row.counterparty_resolution,
+                "extracted_vpa": row.extracted_vpa,
+                "extracted_utr": row.extracted_utr,
+                "extractor_version": row.extractor_version,
                 "reference_raw": row.reference_raw,
                 "source_transaction_id": row.source_transaction_id,
                 "data_classification": row.data_classification,
@@ -248,11 +310,16 @@ def transaction_detail(
         "id": str(row.id),
         "amount": f"{row.amount:.4f}",
         "currency": row.currency.strip(),
+        "balance_after": f"{row.balance_after:.4f}" if row.balance_after is not None else None,
         "direction": row.direction,
         "booking_date": row.booking_date.isoformat(),
         "booking_time": row.booking_time.isoformat() if row.booking_time else None,
         "rail": row.rail,
         "reference_raw": row.reference_raw,
+        "extracted_vpa": row.extracted_vpa,
+        "extracted_utr": row.extracted_utr,
+        "extractor_version": row.extractor_version,
+        "counterparty_resolution": row.counterparty_resolution,
         "source_transaction_id": row.source_transaction_id,
         "original_record": row.original_record,
         "data_classification": row.data_classification,

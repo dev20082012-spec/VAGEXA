@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from vagexa.adapters.persistence.models import Case
+from vagexa.adapters.persistence.models import Case, CaseAssignment
 from vagexa.api.deps import DB, request_id_of, require_principal
 from vagexa.application import case_service
 from vagexa.config import Settings
@@ -88,6 +88,28 @@ def post_assignment(
 def get_case(case_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
     principal = require_principal(request, db)
     case = case_service.get_case(db, principal, case_id, request_id_of(request))
+    assignment = db.get(CaseAssignment, (case_id, principal.id))
     payload = _case_body(case)
+    payload["case_role"] = assignment.case_role if assignment is not None else None
     payload["counts"] = {"statements": 0, "transactions": 0, "proposed_relationships": 0}
     return payload
+
+
+class TitleIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/{case_id}/title")
+def post_title(case_id: uuid.UUID, body: TitleIn, request: Request, db: Session = DB) -> dict[str, object]:
+    principal = require_principal(request, db)
+    case = case_service.update_title(
+        db, principal, case_id=case_id, title=body.title, request_id=request_id_of(request)
+    )
+    return _case_body(case)
+
+
+@router.post("/{case_id}/close")
+def post_close(case_id: uuid.UUID, request: Request, db: Session = DB) -> dict[str, object]:
+    principal = require_principal(request, db)
+    case = case_service.close_case(db, principal, case_id=case_id, request_id=request_id_of(request))
+    return _case_body(case)

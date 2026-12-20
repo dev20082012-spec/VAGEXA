@@ -182,6 +182,17 @@ def test_seed_is_repeatable_and_the_workflow_matches_ground_truth(client: TestCl
     observations = client.get(f"/api/v1/cases/{case_id}/observations").json()
     history = sorted(row["rdata"] for row in observations["dns"] if row["domain"] == "syn-a.test")
     assert history == TRUTH["dns_history"]["syn-a.test"]
+    registration = [row for row in observations["registration"] if row["domain"] == "syn-a.test"]
+    assert observations["registration_reason"] == "stored"
+    assert registration[0]["source_record_id"] == "SYN-RDAP-A"
+    assert registration[0]["nameservers"] == "ns1.syn-fixture.test, ns2.syn-fixture.test"
+    assert "No RDAP query was made" in registration[0]["limitation"]
+    certificate = [row for row in observations["certificates"] if row["domain"] == "syn-a.test"]
+    assert certificate[0]["fingerprint"] == "synthetic-not-a-real-certificate-a"
+    assert "No certificate-transparency log was queried" in certificate[0]["limitation"]
+    assert observations["asn"][0]["asn"] == 64500
+    assert observations["asn"][0]["ip"] == "203.0.113.50"
+    assert "location" in observations["asn"][0]["limitation"]
 
     gateway = client.get(f"/api/v1/cases/{case_id}/gateway-records").json()["items"]
     assert len(gateway) == TRUTH["gateway_records"]
@@ -215,7 +226,7 @@ def test_seed_is_repeatable_and_the_workflow_matches_ground_truth(client: TestCl
     assert sorted(item["to_label"] for item in rivals) == conflict["domains"]
     assert {item["from_label"] for item in rivals} == {conflict["account"]}
     assert all(item["status"] == "proposed" for item in rivals)
-    assert all(item["method_version"] == "correlate.v2" for item in by_type["gateway_merchant"])
+    assert all(item["method_version"] == "correlate.v4" for item in by_type["gateway_merchant"])
     assert merchant[0]["assertion_kind"] == "verified"
     assert merchant[0]["status"] == "proposed"
     assert "does not identify who operates the domain" in merchant[0]["limitation"]

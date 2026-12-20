@@ -31,6 +31,7 @@ from vagexa.application import (
     analysis_service,
     bridge_service,
     case_service,
+    complaint_service,
     correlation_service,
     infrastructure_service,
     ingestion_service,
@@ -161,6 +162,18 @@ def seed_demo(db: Session, settings: Settings, username: str) -> dict[str, objec
         raise SystemExit("SYN-DEMO is synthetic. Refusing to load it in operational mode.")
     principal = _principal(db, username)
     case = _case(db, settings, principal)
+    for item in demo.complaints():
+        complaint_service.add_complaint(
+            db,
+            principal,
+            case_id=case.id,
+            external_reference=item["external_reference"],
+            narrative=item["narrative"],
+            reported_at=item["reported_at"],
+            amount=item.get("amount"),
+            currency=item.get("currency"),
+            request_id=REQUEST_ID,
+        )
     for subject, filename, payload in demo.statements():
         job = ingestion_service.ingest_file(
             db,
@@ -189,6 +202,23 @@ def seed_demo(db: Session, settings: Settings, username: str) -> dict[str, objec
                 request_id=REQUEST_ID,
                 resolver="synthetic_fixture",
             )
+    for item in demo.registration_observations():
+        infrastructure_service.add_registration(db, principal, case_id=case.id, request_id=REQUEST_ID, **item)
+    for item in demo.certificate_observations():
+        infrastructure_service.add_certificate(db, principal, case_id=case.id, request_id=REQUEST_ID, **item)
+    for item in demo.asn_observations():
+        infrastructure_service.add_asn(
+            db,
+            principal,
+            case_id=case.id,
+            source_record_id=item["source_record_id"],
+            ip=item["ip"],
+            asn=item["asn"],
+            asn_name=item["asn_name"],
+            observed_at=item["observed_at"],
+            source_note=item["source_note"],
+            request_id=REQUEST_ID,
+        )
     for item in demo.hosting_observations():
         if not _hosting_exists(db, case.id, item):
             infrastructure_service.add_hosting(

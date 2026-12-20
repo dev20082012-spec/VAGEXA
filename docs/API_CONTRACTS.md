@@ -116,12 +116,19 @@ Assigned. Header plus counts of statements, transactions, open proposals.
   "status": "open",
   "data_classification": "synthetic",
   "opened_on": "2026-01-15",
+  "case_role": "lead",
   "counts": { "statements": 4, "transactions": 8, "proposed_relationships": 1 }
 }
 ```
 
 Audit `case.open` the first time in a session. 404 for an unassigned
 administrator.
+
+### `POST /api/v1/cases/{case_id}/close`
+
+Assigned `lead` or `investigator`. Sets status `closed`. New ingestion, confirms,
+complaints, annotations, reviews, and analysis runs return 409. Existing records
+stay readable. Audit `case.close`.
 
 ### `POST /api/v1/cases/{case_id}/assignments`
 
@@ -143,11 +150,32 @@ Assigned `lead` or `investigator`.
 {
   "external_reference": "CMP-1",
   "reported_at": "2026-01-15T10:00:00+05:30",
-  "narrative": "Synthetic complaint text."
+  "narrative": "Synthetic complaint text.",
+  "amount": "100000.0000",
+  "currency": "INR"
 }
 ```
 
-201. Audit. Narrative is not logged.
+201. Audit. Narrative is not logged. Amount and currency are optional and
+must be stored together.
+
+### `GET /api/v1/cases/{case_id}/seed-candidates`
+
+Assigned. Debit rows whose amount and currency exactly match a stored
+complaint. Each item is a `hypothesis` candidate. The investigator still
+chooses the seed. A match does not start a trace. `confirmed` is true only
+after `POST /complaint-seeds`.
+
+### `POST /api/v1/cases/{case_id}/complaint-seeds`
+
+Investigator or lead on an open case. Body `{ "complaint_id", "transaction_id" }`.
+201. Analyst and auditor receive 403. Audit `complaint.seed_confirm`.
+A fuzzy amount match is not stored by this route unless the investigator
+names the transaction.
+
+### `GET /api/v1/cases/{case_id}/complaint-seeds`
+
+Assigned. Confirmed seed pairs.
 
 ### `GET /api/v1/cases/{case_id}/complaints`
 
@@ -170,10 +198,20 @@ Assigned investigator. `multipart/form-data` fields: `file`,
 Same hash: 200 and the existing file, no new job. Missing subject: 422.
 Over 25 MB: 413. Audit `statement.upload`.
 
+### `GET /api/v1/cases/{case_id}/statements`
+
+Assigned. Current statements only unless `include_superseded=true`.
+
 ### `POST /api/v1/statements/{statement_id}/reprocess`
 
-Assigned investigator. 202 job kind `reprocess_statement`. Audit
-`statement.reprocess`.
+Assigned investigator. Job kind `reprocess_statement`. Audit
+`statement.reprocess`. The new statement points at the previous one.
+Current transaction lists hide the superseded rows.
+
+### `GET /api/v1/statements/{statement_id}/source`
+
+Assigned. Original bytes. The download name is the stored original filename.
+The storage key is never the uploaded filename.
 
 ### `GET /api/v1/jobs/{job_id}`
 
@@ -210,6 +248,9 @@ Item:
   "rail": "imps",
   "counterparty_masked": "****0011",
   "counterparty_resolution": "structured_field",
+  "extracted_vpa": null,
+  "extracted_utr": null,
+  "extractor_version": "narration_extractor.v1",
   "source_file_sha256": "ab",
   "evidence_id": "uuid"
 }
@@ -237,12 +278,15 @@ Assigned investigator or analyst.
   "seed_transaction_ids": ["uuid"],
   "policy": "fifo",
   "policy_version": "fifo.v1",
-  "max_layer": 3
+  "max_layer": 3,
+  "seed_complaints": [{ "transaction_id": "uuid", "complaint_id": "uuid" }]
 }
 ```
 
-202 with job id and `analytical_run_id`. `max_layer` above 5 is 422.
-Audit `trace.run`.
+200 with the stored run. `max_layer` above 5 is 422.
+`seed_complaints` is optional. When present, each pair must already be a
+confirmed complaint seed, otherwise 409. The investigator still names the
+transaction. A candidate match does not start the run. Audit `trace.run`.
 
 ### `GET /api/v1/traces/{trace_id}`
 
@@ -380,6 +424,7 @@ Assigned.
       "identifier_kind": "account",
       "masked": "****0011",
       "other_case_count": 1,
+      "complaint_count": 2,
       "assertion_kind": "inferred",
       "method": "exact_identifier",
       "limitations": "Same normalised key. Not a finding that the holders are the same person."
@@ -388,7 +433,9 @@ Assigned.
 }
 ```
 
-Audit `cross_case.lookup`. No foreign title.
+`complaint_count` is present when the same exact account or VPA is the
+counterparty of debit rows tied to two complaints on this case. Narratives
+are not included. Audit `cross_case.lookup`. No foreign title.
 
 ## Notes, copilot, report
 
@@ -438,12 +485,23 @@ Audit detail: tool name and bundle hash. Not the question.
 ### `POST /api/v1/cases/{case_id}/reports`
 
 Assigned investigator. 200 `text/html` when a succeeded trace exists, else 409.
-`ETag` is the content hash. Audit `report.export`.
+The HTML includes classification, method versions, findings, evidence ids, a
+Gaps section for residuals, and a limitation statement. `ETag` is the content
+hash. The HTML bytes are stored under a server key and an evidence row of kind
+`report` is inserted. Audit `report.export`.
 
 ### `GET /api/v1/cases/{case_id}/evidence`
 
-Assigned. Cursor list of evidence ids, kinds, hashes, provenance ids. Not the
-ground-truth file.
+Assigned. Cursor list of evidence ids, kinds, hashes, provenance ids, and
+`supersedes_id`. Not the ground-truth file.
+
+### `POST /api/v1/cases/{case_id}/evidence/{evidence_id}/supersede`
+
+Investigator or lead on an open case. Body `{ "reason": "..." }`. Inserts a
+new evidence row that cites the previous id. The new hash is `sha256` of the
+stored object's canonical form. The previous hash stays stored. The reason is
+kept on the new row and is not logged. Analyst and auditor receive 403. Audit
+`evidence.supersede`.
 
 ### `GET /api/v1/cases/{case_id}/audit`
 

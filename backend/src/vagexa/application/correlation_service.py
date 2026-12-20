@@ -13,8 +13,12 @@ from vagexa.adapters.persistence.audit import append_audit
 from vagexa.adapters.persistence.models import (
     Account,
     AnalyticalRun,
+    AsnObservation,
+    AutonomousSystem,
     Case,
     CaseAssignment,
+    CertificateObservation,
+    Complaint,
     DnsObservation,
     DomainName,
     EvidenceRecord,
@@ -24,6 +28,7 @@ from vagexa.adapters.persistence.models import (
     HostingObservation,
     IpAddress,
     ProvenanceRecord,
+    RegistrationObservation,
     Relationship,
     RelationshipReview,
     RelationshipSupport,
@@ -32,15 +37,20 @@ from vagexa.adapters.persistence.models import (
 )
 from vagexa.api.errors import Problem
 from vagexa.application.auth_service import Principal
+from vagexa.application.case_guard import require_open
+from vagexa.application.evidence_service import current_evidence
 from vagexa.domain.authorization import case_role_allows
 from vagexa.intelligence.correlation.classify import Classified, RelView, classify
 from vagexa.intelligence.correlation.correlate import (
     METHOD_VERSION,
+    CorrCertificate,
+    CorrComplaint,
     CorrDns,
     CorrDomain,
     CorrGateway,
     CorrHost,
     CorrIp,
+    CorrRegistration,
     CorrTx,
     correlate,
 )
@@ -69,6 +79,7 @@ def _mutate(db: Session, principal: Principal, case_id: uuid.UUID, request_id: s
             request_id=request_id,
         )
         raise Problem(403, "forbidden", "Not allowed", "You cannot change relationships on this case.")
+    require_open(case)
     return case
 
 
@@ -83,13 +94,7 @@ def _readable(db: Session, principal: Principal, case_id: uuid.UUID) -> Case:
 def _evidence(
     db: Session, case_id: uuid.UUID, kind: str, object_id: uuid.UUID, provenance_id: uuid.UUID
 ) -> EvidenceRecord:
-    found = db.scalar(
-        select(EvidenceRecord).where(
-            EvidenceRecord.case_id == case_id,
-            EvidenceRecord.kind == kind,
-            EvidenceRecord.object_id == object_id,
-        )
-    )
+    found = current_evidence(db, case_id, kind, object_id)
     if found is not None:
         return found
     digest = hashlib.sha256(f"{kind}|{object_id}".encode()).hexdigest()
@@ -113,9 +118,13 @@ def _correlation_bundle(
     list[HostingObservation],
     list[IpAddress],
     list[GatewayRecord],
+    list[RegistrationObservation],
+    list[CertificateObservation],
+    list[Complaint],
+    list[DomainName],
     str,
 ]:
-    """The rows correlate.v2 reads, plus the hash of their ids. The hash does not include results."""
+    """The rows correlate.v4 reads, plus the hash of their ids. The hash does not include results."""
     superseded = select(Statement.supersedes_statement_id).where(
         Statement.supersedes_statement_id.is_not(None)
     )
@@ -141,19 +150,48 @@ def _correlation_bundle(
     ip_ids |= {row.ip_address_id for row in host_rows if row.ip_address_id is not None}
     ip_rows = list(db.scalars(select(IpAddress).where(IpAddress.id.in_(ip_ids)))) if ip_ids else []
     gateway_rows = list(db.scalars(select(GatewayRecord).where(GatewayRecord.case_id == case_id)))
+    registration_rows = list(
+        db.scalars(select(RegistrationObservation).where(RegistrationObservation.case_id == case_id))
+    )
+    certificate_rows = list(
+        db.scalars(select(CertificateObservation).where(CertificateObservation.case_id == case_id))
+    )
+    complaint_rows = list(db.scalars(select(Complaint).where(Complaint.case_id == case_id)))
+    domain_ids = {domain.id for _obs, domain, _ip in dns_rows}
+    domain_ids |= {row.merchant_domain_id for row in gateway_rows}
+    domain_ids |= {row.domain_id for row in registration_rows}
+    domain_ids |= {row.domain_id for row in certificate_rows}
+    domain_rows = (
+        list(db.scalars(select(DomainName).where(DomainName.id.in_(domain_ids)))) if domain_ids else []
+    )
     snapshot = {
         "transactions": sorted(str(tx.id) for tx, _account in tx_rows),
         "dns": sorted(str(obs.id) for obs, _domain, _ip in dns_rows),
         "hosting": sorted(str(row.id) for row in host_rows),
         "gateway": sorted(str(row.id) for row in gateway_rows),
+        "registration": sorted(str(row.id) for row in registration_rows),
+        "certificate": sorted(str(row.id) for row in certificate_rows),
+        "complaints": sorted(str(row.id) for row in complaint_rows),
+        "domains": sorted(str(row.id) for row in domain_rows),
     }
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
-    return tx_rows, dns_rows, host_rows, ip_rows, gateway_rows, digest
+    return (
+        tx_rows,
+        dns_rows,
+        host_rows,
+        ip_rows,
+        gateway_rows,
+        registration_rows,
+        certificate_rows,
+        complaint_rows,
+        domain_rows,
+        digest,
+    )
 
 
 def correlation_input_hash(db: Session, case_id: uuid.UUID) -> str:
     """Hash of the stored ids a correlation run would read. It is not a score."""
-    return _correlation_bundle(db, case_id)[5]
+    return _correlation_bundle(db, case_id)[-1]
 
 
 def run_correlation(
@@ -163,7 +201,19 @@ def run_correlation(
     assignment = db.get(CaseAssignment, (case_id, principal.id))
     if assignment is None or not case_role_allows(assignment.case_role, "analysis.run"):
         raise Problem(403, "forbidden", "Not allowed", "You cannot run correlation on this case.")
-    tx_rows, dns_rows, host_rows, ip_rows, gateway_rows, input_hash = _correlation_bundle(db, case.id)
+    require_open(case)
+    (
+        tx_rows,
+        dns_rows,
+        host_rows,
+        ip_rows,
+        gateway_rows,
+        registration_rows,
+        certificate_rows,
+        complaint_rows,
+        domain_rows,
+        input_hash,
+    ) = _correlation_bundle(db, case.id)
     proposals, truncated = correlate(
         [
             CorrTx(
@@ -181,7 +231,7 @@ def run_correlation(
             )
             for tx, account_id in tx_rows
         ],
-        [CorrDomain(str(domain.id), domain.name_norm) for _obs, domain, _ip in dns_rows],
+        [CorrDomain(str(domain.id), domain.name_norm) for domain in domain_rows],
         [CorrIp(str(row.id), str(row.address)) for row in ip_rows],
         [CorrDns(str(obs.id), str(domain.id), str(ip.id)) for obs, domain, ip in dns_rows],
         [
@@ -200,6 +250,9 @@ def run_correlation(
             )
             for row in gateway_rows
         ],
+        [CorrRegistration(str(row.id), str(row.domain_id), row.nameservers) for row in registration_rows],
+        [CorrCertificate(str(row.id), str(row.domain_id), row.fingerprint) for row in certificate_rows],
+        [CorrComplaint(str(row.id), row.narrative) for row in complaint_rows],
     )
     existing = set(db.scalars(select(Relationship.pair_key).where(Relationship.case_id == case.id)).all())
     fresh = [item for item in proposals if item.pair_key not in existing]
@@ -223,6 +276,9 @@ def run_correlation(
     dns_by_id = {obs.id: obs for obs, _domain, _ip in dns_rows}
     host_by_id = {row.id: row for row in host_rows}
     gateway_by_id = {row.id: row for row in gateway_rows}
+    registration_by_id = {row.id: row for row in registration_rows}
+    certificate_by_id = {row.id: row for row in certificate_rows}
+    complaint_by_id = {row.id: row for row in complaint_rows}
     for item in fresh:
         provenance = ProvenanceRecord(
             data_classification=case.data_classification,
@@ -279,6 +335,18 @@ def run_correlation(
                 evidence_rows.append(
                     _evidence(db, case.id, "observation", parsed, gateway_by_id[parsed].provenance_id)
                 )
+            elif object_kind == "registration_observation" and parsed in registration_by_id:
+                evidence_rows.append(
+                    _evidence(db, case.id, "observation", parsed, registration_by_id[parsed].provenance_id)
+                )
+            elif object_kind == "certificate_observation" and parsed in certificate_by_id:
+                evidence_rows.append(
+                    _evidence(db, case.id, "observation", parsed, certificate_by_id[parsed].provenance_id)
+                )
+            elif object_kind == "complaint" and parsed in complaint_by_id:
+                evidence_rows.append(
+                    _evidence(db, case.id, "complaint", parsed, complaint_by_id[parsed].provenance_id)
+                )
         if evidence_rows:
             finding = Finding(
                 analytical_run_id=run.id,
@@ -320,15 +388,40 @@ def run_correlation(
     }
 
 
-def list_relationships(db: Session, principal: Principal, case_id: uuid.UUID) -> dict[str, object]:
+def list_relationships(
+    db: Session,
+    principal: Principal,
+    case_id: uuid.UUID,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict[str, object]:
     _readable(db, principal, case_id)
+    limit = min(max(limit, 1), 200)
+    offset = 0
+    if cursor:
+        try:
+            offset = int(cursor)
+        except ValueError as exc:
+            raise Problem(422, "invalid", "Invalid cursor", "The relationships cursor is not valid.") from exc
+        if offset < 0:
+            raise Problem(422, "invalid", "Invalid cursor", "The relationships cursor is not valid.")
     rows = list(
         db.scalars(
-            select(Relationship).where(Relationship.case_id == case_id).order_by(Relationship.created_at)
+            select(Relationship)
+            .where(Relationship.case_id == case_id)
+            .order_by(Relationship.created_at, Relationship.id)
+            .offset(offset)
+            .limit(limit + 1)
         )
     )
+    extra = len(rows) > limit
+    rows = rows[:limit]
     classes = classifications(db, case_id)
-    return {"items": [_body(db, row, classes) for row in rows]}
+    return {
+        "items": [_body(db, row, classes) for row in rows],
+        "next_cursor": str(offset + limit) if extra else None,
+    }
 
 
 def get_relationship(db: Session, principal: Principal, relationship_id: uuid.UUID) -> dict[str, object]:
@@ -399,6 +492,9 @@ def endpoint_label(db: Session, kind: str, identifier: uuid.UUID) -> str | None:
     if kind == "ip":
         address = db.get(IpAddress, identifier)
         return str(address.address) if address else None
+    if kind == "complaint":
+        complaint = db.get(Complaint, identifier)
+        return complaint.external_reference if complaint else None
     return None
 
 
@@ -447,6 +543,9 @@ def source_record(db: Session, case_id: uuid.UUID, kind: str, object_id: uuid.UU
                 "source_transaction_id": tx.source_transaction_id,
                 "counterparty_masked": _mask(counterparty),
                 "counterparty_resolution": tx.counterparty_resolution,
+                "extracted_vpa": tx.extracted_vpa,
+                "extracted_utr": tx.extracted_utr,
+                "extractor_version": tx.extractor_version,
                 "original_record": tx.original_record,
             },
             "provenance": _provenance(db, tx.provenance_id),
@@ -527,6 +626,104 @@ def source_record(db: Session, case_id: uuid.UUID, kind: str, object_id: uuid.UU
             },
             "provenance": _provenance(db, gateway.provenance_id),
         }
+    if kind == "registration_observation":
+        registration = db.get(RegistrationObservation, object_id)
+        if registration is None or registration.case_id != case_id:
+            raise missing
+        registered_domain = db.get(DomainName, registration.domain_id)
+        return {
+            "object_kind": kind,
+            "object_id": str(registration.id),
+            "data_classification": registration.data_classification,
+            "time": {
+                "field": "observed_at",
+                "value": registration.observed_at.isoformat(),
+                "clock": None,
+                "note": "UTC. No RDAP query was made.",
+            },
+            "record": {
+                "source_record_id": registration.source_record_id,
+                "domain": registered_domain.name_norm if registered_domain else None,
+                "registrant_label": registration.registrant_label,
+                "registrar_label": registration.registrar_label,
+                "nameservers": registration.nameservers,
+                "registered_on": registration.registered_on.isoformat(),
+                "source_note": registration.source_note,
+            },
+            "provenance": _provenance(db, registration.provenance_id),
+        }
+    if kind == "certificate_observation":
+        certificate = db.get(CertificateObservation, object_id)
+        if certificate is None or certificate.case_id != case_id:
+            raise missing
+        certificate_domain = db.get(DomainName, certificate.domain_id)
+        return {
+            "object_kind": kind,
+            "object_id": str(certificate.id),
+            "data_classification": certificate.data_classification,
+            "time": {
+                "field": "observed_at",
+                "value": certificate.observed_at.isoformat(),
+                "clock": None,
+                "note": "UTC. No certificate log was queried.",
+            },
+            "record": {
+                "source_record_id": certificate.source_record_id,
+                "domain": certificate_domain.name_norm if certificate_domain else None,
+                "fingerprint": certificate.fingerprint,
+                "issuer_label": certificate.issuer_label,
+                "subject_label": certificate.subject_label,
+                "not_before": certificate.not_before.isoformat(),
+                "not_after": certificate.not_after.isoformat(),
+                "source_note": certificate.source_note,
+            },
+            "provenance": _provenance(db, certificate.provenance_id),
+        }
+    if kind == "asn_observation":
+        asn_row = db.get(AsnObservation, object_id)
+        if asn_row is None or asn_row.case_id != case_id:
+            raise missing
+        address = db.get(IpAddress, asn_row.ip_address_id)
+        system = db.get(AutonomousSystem, asn_row.autonomous_system_id)
+        return {
+            "object_kind": kind,
+            "object_id": str(asn_row.id),
+            "data_classification": asn_row.data_classification,
+            "time": {
+                "field": "observed_at",
+                "value": asn_row.observed_at.isoformat(),
+                "clock": None,
+                "note": "UTC. Not a location.",
+            },
+            "record": {
+                "source_record_id": asn_row.source_record_id,
+                "ip": str(address.address) if address else None,
+                "asn": system.asn if system else None,
+                "asn_name": system.name if system else None,
+                "source_note": asn_row.source_note,
+            },
+            "provenance": _provenance(db, asn_row.provenance_id),
+        }
+    if kind == "complaint":
+        complaint = db.get(Complaint, object_id)
+        if complaint is None or complaint.case_id != case_id:
+            raise missing
+        return {
+            "object_kind": kind,
+            "object_id": str(complaint.id),
+            "data_classification": complaint.data_classification,
+            "time": {
+                "field": "reported_at",
+                "value": complaint.reported_at.isoformat() if complaint.reported_at else None,
+                "clock": None,
+                "note": "As stored on the complaint. The narrative is case-scoped.",
+            },
+            "record": {
+                "external_reference": complaint.external_reference,
+                "narrative": complaint.narrative,
+            },
+            "provenance": _provenance(db, complaint.provenance_id),
+        }
     raise Problem(422, "invalid", "Unknown record kind", "That evidence kind is not recognised.")
 
 
@@ -569,6 +766,11 @@ def _body(db: Session, row: Relationship, classes: dict[str, Classified]) -> dic
         "limitation": row.limitation,
         "explanation": row.explanation,
         "temporal_context": times,
+        "temporal_limitation": (
+            "Nearby times are context only. Time proximity does not create this relationship."
+            if times
+            else None
+        ),
         "support": [{"object_kind": item.object_kind, "object_id": str(item.object_id)} for item in support],
         "reviews": [
             {

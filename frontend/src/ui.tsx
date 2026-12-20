@@ -176,6 +176,13 @@ const RECORD_FIELDS: Record<string, [string, string][]> = {
     ["source_transaction_id", "Source transaction id"],
     ["line_number", "Statement line"],
     ["counterparty_resolution", "Counterparty taken from"],
+    ["extracted_vpa", "Extracted VPA"],
+    ["extracted_utr", "Extracted UTR"],
+    ["extractor_version", "Extractor version"],
+  ],
+  complaint: [
+    ["external_reference", "Complaint reference"],
+    ["narrative", "Narrative"],
   ],
   dns_observation: [
     ["domain", "Domain"],
@@ -186,6 +193,32 @@ const RECORD_FIELDS: Record<string, [string, string][]> = {
   hosting_observation: [
     ["ip", "IP address"],
     ["provider_name", "Provider string"],
+    ["source_note", "Note"],
+  ],
+  registration_observation: [
+    ["source_record_id", "Record id"],
+    ["domain", "Domain"],
+    ["registrant_label", "Registrant label"],
+    ["registrar_label", "Registrar label"],
+    ["nameservers", "Nameservers"],
+    ["registered_on", "Registered on"],
+    ["source_note", "Note"],
+  ],
+  certificate_observation: [
+    ["source_record_id", "Record id"],
+    ["domain", "Domain"],
+    ["fingerprint", "Fingerprint label"],
+    ["issuer_label", "Issuer label"],
+    ["subject_label", "Subject label"],
+    ["not_before", "Not before"],
+    ["not_after", "Not after"],
+    ["source_note", "Note"],
+  ],
+  asn_observation: [
+    ["source_record_id", "Record id"],
+    ["ip", "IP address"],
+    ["asn", "ASN"],
+    ["asn_name", "Network name"],
     ["source_note", "Note"],
   ],
   gateway_record: [

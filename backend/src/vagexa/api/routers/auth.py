@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from vagexa.api.deps import COOKIE, DB, request_id_of, require_principal
+from vagexa.api.errors import Problem
 from vagexa.application import auth_service
 from vagexa.config import Settings
 
@@ -10,8 +11,17 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
 class LoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    """Web sign-in uses username. Bravo Studio's default variable is email; either is accepted."""
+
+    username: str | None = Field(default=None, max_length=64)
+    email: str | None = Field(default=None, max_length=64)
     password: str = Field(min_length=1, max_length=200)
+
+    def account_name(self) -> str:
+        name = (self.username or self.email or "").strip()
+        if not name:
+            raise ValueError("username or email is required")
+        return name
 
 
 def _client_ip(request: Request) -> str | None:
@@ -28,9 +38,13 @@ def login(
     db: Session = DB,
 ) -> dict[str, object]:
     settings: Settings = request.app.state.settings
+    try:
+        account_name = body.account_name()
+    except ValueError as exc:
+        raise Problem(422, "invalid", "Invalid request", "A username or email is required.") from exc
     token, csrf, principal = auth_service.login(
         db,
-        username=body.username,
+        username=account_name,
         password=body.password,
         request_id=request_id_of(request),
         user_agent=request.headers.get("user-agent"),
@@ -46,7 +60,7 @@ def login(
         max_age=auth_service.SESSION_HOURS * 3600,
         path="/",
     )
-    return {
+    payload: dict[str, object] = {
         "user": {
             "id": str(principal.id),
             "username": principal.username,
@@ -57,14 +71,35 @@ def login(
         "data_mode": settings.data_mode,
         "csrf_token": csrf,
     }
+    # Bravo Studio reads accessToken. The web app signs in with username and
+    # keeps the session only in the HttpOnly cookie.
+    if body.email and not body.username:
+        payload["accessToken"] = token
+    return payload
+
+
+@router.get("/user")
+def bravo_user(request: Request, db: Session = DB) -> dict[str, str]:
+    """User info for Bravo Studio custom authentication. The web app uses /me."""
+    principal = require_principal(request, db)
+    return {
+        "id": str(principal.id),
+        "name": principal.display_name,
+        "email": principal.username,
+    }
 
 
 @router.post("/logout", status_code=204)
 def logout(request: Request, response: Response, db: Session = DB) -> None:
     require_principal(request, db)
-    token = request.cookies.get(COOKIE)
-    if token:
-        auth_service.logout(db, token, request_id_of(request))
+    cookie_token = request.cookies.get(COOKIE)
+    header = request.headers.get("authorization") or ""
+    bearer_token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    request_id = request_id_of(request)
+    if cookie_token:
+        auth_service.logout(db, cookie_token, request_id)
+    if bearer_token and bearer_token != cookie_token:
+        auth_service.logout(db, bearer_token, request_id)
     response.delete_cookie(COOKIE, path="/")
 
 

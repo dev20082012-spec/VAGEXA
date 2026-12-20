@@ -195,6 +195,8 @@ def _rows_from_maps(
             "counterparty_vpa",
             "reference",
             "balance_after",
+            "holder_name",
+            "bank_name",
             "source_transaction_id",
             "line_number",
             "source_ifsc",

@@ -19,6 +19,12 @@ class UserIn(BaseModel):
     roles: list[str] = Field(min_length=1)
 
 
+@router.get("")
+def get_users(request: Request, db: Session = DB) -> dict[str, object]:
+    principal = require_principal(request, db)
+    return {"items": auth_service.list_users(db, principal), "next_cursor": None}
+
+
 @router.post("", status_code=201)
 def post_user(body: UserIn, request: Request, db: Session = DB) -> dict[str, object]:
     principal = require_principal(request, db)

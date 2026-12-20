@@ -9,7 +9,7 @@ TITLE = (
 )
 OPENED_ON = "2026-01-20"
 SCENARIO_KEY = "hackathon-demo"
-GENERATOR_VERSION = "demo.v2"
+GENERATOR_VERSION = "demo.v3"
 VICTIM = "100000000001"
 I1 = "100000000011"
 I2 = "100000000012"
@@ -231,6 +231,92 @@ def hosting_observations() -> list[dict[str, str]]:
             "source_note": "Synthetic note: a different customer on the same provider string.",
             "observed_at": "2026-01-16T11:05:00+00:00",
         },
+    ]
+
+
+def registration_observations() -> list[dict[str, str]]:
+    return [
+        {
+            "source_record_id": "SYN-RDAP-A",
+            "domain": "syn-a.test",
+            "registrant_label": "Synthetic Registrant A",
+            "registrar_label": "Synthetic Registrar Fixture",
+            "nameservers": "ns1.syn-fixture.test, ns2.syn-fixture.test",
+            "registered_on": "2026-01-02",
+            "observed_at": "2026-01-14T10:00:00+00:00",
+            "source_note": "Synthetic registration note. No RDAP query was made.",
+        },
+        {
+            "source_record_id": "SYN-RDAP-B",
+            "domain": "syn-b.test",
+            "registrant_label": "Synthetic Registrant B",
+            "registrar_label": "Synthetic Registrar Fixture",
+            "nameservers": "ns1.syn-b-fixture.test, ns2.syn-b-fixture.test",
+            "registered_on": "2026-01-08",
+            "observed_at": "2026-01-16T09:05:00+00:00",
+            "source_note": "Synthetic registration note for the domain that only shares an address.",
+        },
+    ]
+
+
+def complaints() -> list[dict[str, str]]:
+    return [
+        {
+            "external_reference": "SYN-CMP-1",
+            "reported_at": "2026-01-15T11:00:00+05:30",
+            "narrative": (
+                "Synthetic complaint: a fictional payer reports a merchant payment that later "
+                "appears as transfers among demonstration accounts. The names and domains are not real."
+            ),
+        },
+        {
+            "external_reference": "SYN-CMP-2",
+            "reported_at": "2026-01-16T09:30:00+05:30",
+            "narrative": (
+                "Synthetic complaint: a second fictional report cites the same demonstration "
+                "instrument ending 0011. This is training text, not an official record."
+            ),
+        },
+    ]
+
+
+def certificate_observations() -> list[dict[str, str]]:
+    return [
+        {
+            "source_record_id": "SYN-CT-A",
+            "domain": "syn-a.test",
+            "fingerprint": "synthetic-not-a-real-certificate-a",
+            "issuer_label": "Synthetic Certificate Fixture",
+            "subject_label": "syn-a.test",
+            "not_before": "2026-01-02",
+            "not_after": "2027-01-02",
+            "observed_at": "2026-01-14T10:05:00+00:00",
+            "source_note": "Synthetic certificate note. No certificate log was queried.",
+        },
+        {
+            "source_record_id": "SYN-CT-B",
+            "domain": "syn-b.test",
+            "fingerprint": "synthetic-not-a-real-certificate-b",
+            "issuer_label": "Synthetic Certificate Fixture B",
+            "subject_label": "syn-b.test",
+            "not_before": "2026-01-08",
+            "not_after": "2027-01-08",
+            "observed_at": "2026-01-16T09:06:00+00:00",
+            "source_note": "A different synthetic certificate note. It does not match SYN-CT-A.",
+        },
+    ]
+
+
+def asn_observations() -> list[dict[str, str]]:
+    return [
+        {
+            "source_record_id": "SYN-ASN-50",
+            "ip": "203.0.113.50",
+            "asn": "64500",
+            "asn_name": "Synthetic Documentation Network",
+            "observed_at": "2026-01-14T10:10:00+00:00",
+            "source_note": "Documentation ASN 64500. Not a location and not evidence of an operator.",
+        }
     ]
 
 

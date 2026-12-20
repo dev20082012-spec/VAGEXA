@@ -9,19 +9,18 @@ The Rajasthan Police Hackathon 2026, run by R4C (Rajasthan Cyber Crime Control
 Centre), is the first milestone. The product aim is longer than that event: a
 maintainable system whose findings can be explained from source records.
 
-The hackathon demonstration is the synthetic case `SYN-DEMO` at
-https://vagexa-rj-demo.fly.dev. Sign-in instructions are in
+The demonstration runs on this machine. The public address was withdrawn.
+Sign-in instructions are in
 [Access instructions](docs/HACKATHON_ACCESS_INSTRUCTIONS.md). The password is
-not stored in this repository. A judge-facing summary is in
-[submission/README.md](submission/README.md).
+not stored in this repository.
 
 ## Status
 
 | Item | State |
 | --- | --- |
-| Public demonstration | https://vagexa-rj-demo.fly.dev, synthetic mode, verified 2026-11-22 |
-| Deployed commit | `677b4f2`, subject `15-live deploy` |
-| Primary case | `SYN-DEMO`, generator `demo.v2` |
+| Local demonstration | `http://127.0.0.1:5173`, synthetic mode |
+| Public demonstration | Withdrawn. Use the local address. |
+| Primary case | `SYN-DEMO` |
 | Copyright owner | `[COPYRIGHT OWNER TO BE CONFIRMED]` |
 | Licence | Proprietary. All rights reserved. Not open source. |
 | Data in the repository | None. No statements, complaints, or secrets. |
@@ -102,6 +101,16 @@ records. Real and synthetic rows are not mixed in one case.
 The target database is PostgreSQL 16. This workspace uses a local PostgreSQL 18
 cluster on `127.0.0.1:5433` because Docker is not installed. Trust
 authentication is limited to that loopback port and is for synthetic data only.
+
+```powershell
+copy .env.example .env
+# Set VAGEXA_BOOTSTRAP_PASSWORD in .env. Do not commit .env.
+.\scripts\start-local.ps1
+```
+
+The start script brings up PostgreSQL on `127.0.0.1:5433`, applies migrations,
+loads `SYN-DEMO` if needed, and starts the API and the web app when those ports
+are free. The longer manual path remains:
 
 ```powershell
 .\scripts\dev-postgres.ps1

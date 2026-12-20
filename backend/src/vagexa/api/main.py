@@ -22,6 +22,7 @@ from vagexa.api.routers import (
     ingestion,
     investigation,
     users,
+    workspace,
 )
 from vagexa.config import Settings, load_settings
 from vagexa.logging_config import configure_logging, get_logger
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(infrastructure.router)
     app.include_router(correlation.router)
     app.include_router(investigation.router)
+    app.include_router(workspace.router)
     if resolved.static_dir:
         _serve_frontend(app, resolved.static_dir)
 
